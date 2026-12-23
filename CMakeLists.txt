@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Aula122 VERSION 0.63.0 LANGUAGES CXX OBJCXX)
+project(Aula122 VERSION 0.64.0 LANGUAGES CXX OBJCXX)
 
 # Sin tipo, optimizado (con símbolos para perfilar): lo que se mide en las pruebas tiene que ser lo que usa el autor. Sin esto
 # se compilaba sin optimizar y las pantallas parecían tardar el doble (22-dic).
