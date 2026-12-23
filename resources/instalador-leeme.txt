@@ -1,0 +1,21 @@
+AULA 122 — LA PRIMERA VEZ
+
+1. Arrastra Aula 122 a la carpeta Aplicaciones.
+
+2. Ábrela desde Aplicaciones. Es posible que macOS diga que no pudo verificarla: es porque no viene de la App Store.
+   Elige «Listo» (no «Mover al basurero»).
+
+3. Abre Ajustes del Sistema > Privacidad y seguridad, baja hasta «Seguridad» y elige «Abrir de todos modos».
+   Es solo la primera vez.
+
+QUÉ PIDE
+Una Mac con chip de Apple (M1 o más nuevo) y macOS @MACOS@ o más nuevo. Funciona con 8 GB de memoria.
+
+DÓNDE QUEDAN TUS TEXTOS
+En la carpeta Documentos > Aula 122, un archivo de texto por documento. Se puede cambiar en Ajustes.
+
+PARA PONER UNA VERSIÓN NUEVA
+Cierra Aula 122 y arrastra la nueva a Aplicaciones, encima de la anterior. Tus proyectos no se tocan.
+
+Aula 122 @VERSION@. Software libre con licencia GPLv3, derivado de Story Architect (STARC). El código fuente se le puede
+pedir a quien te la pasó.

@@ -1,0 +1,21 @@
+<RCC>
+    <qresource prefix="/fonts">
+        <file alias="materialdesignicons.ttf">fonts/materialdesignicons-webfont.ttf</file>
+    </qresource>
+    <qresource prefix="/translations">
+        <file alias="qtbase_es.qm">translations/qtbase_es.qm</file>
+    </qresource>
+    <qresource prefix="/images">
+        <file alias="aula.png">logo-128.png</file>
+        <file alias="flecha-abajo.png">flecha-abajo.png</file>
+        <file alias="flecha-abajo-oscura.png">flecha-abajo-oscura.png</file>
+        <file alias="palomita.png">palomita.png</file>
+        <file alias="logo-grande.png">logo-grande.png</file>
+        <file alias="logo-color.png">logo-color.png</file>
+        <file alias="corcho.jpg">corcho.jpg</file>
+        <file alias="papel.jpg">papel.jpg</file>
+    </qresource>
+    <qresource prefix="/texto">
+        <file alias="frases.json">frases.json</file>
+    </qresource>
+</RCC>
