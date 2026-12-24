@@ -81,6 +81,9 @@ public:
                 m_cards->addItem(mirror);
             }
             mirror->assign(note->current(), note->deckTotal());
+            // La vista pudo empezar a moverse antes de que existiera esta ficha: sin esto, sus letras se trazaban en cada cuadro
+            // de la primera apertura (20 a 40 ms a 2×; 23-dic).
+            mirror->holdLetters(m_moving);
             m_mirrors.insert(note->id(), mirror);
             m_ids.append(note->id());
         }

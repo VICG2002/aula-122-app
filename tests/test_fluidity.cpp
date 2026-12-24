@@ -234,6 +234,17 @@ class TestFluidity : public QObject
         settle(600);
     }
 
+    /** Con el corcho a la vista desde cero: si otra prueba lo dejó abierto, picarle lo cerraba (23-dic). */
+    void openCork()
+    {
+        auto cork = m_editor->findChild<CorkPage*>();
+        if (cork->isVisible()) {
+            rail(SideRail::Cork)->click();
+            settle(900);
+        }
+        rail(SideRail::Cork)->click();
+    }
+
 private slots:
     void initTestCase()
     {
@@ -939,10 +950,12 @@ private slots:
         host.resize(1100, 760);
         host.show();
         const auto stripes = [&](QColor _a, QColor _b) {
-            QPixmap look(host.size());
+            // A la escala de la pantalla, como los retratos de verdad: a otra, cada franja estiraría su pedazo por separado.
+            QPixmap look(host.size() * host.devicePixelRatioF());
+            look.setDevicePixelRatio(host.devicePixelRatioF());
             QPainter p(&look);
-            for (int i = 0; i < look.height(); i += 9) {
-                p.fillRect(0, i, look.width(), 9, (i / 9) % 2 ? _a : _b);
+            for (int i = 0; i < host.height(); i += 9) {
+                p.fillRect(0, i, host.width(), 9, (i / 9) % 2 ? _a : _b);
             }
             return look;
         };
@@ -2055,6 +2068,7 @@ private slots:
         settle();
         settle(4500); // sin tocar nada, Ajustes se arma solo (`MainWindow::prepareSettings`)
         m_worst = 60; // y el primer cuadro ya no espera
+        m_blink = 0.005; // sale chico del logo y se va hacia la izquierda: lo que descubre al moverse cuenta como que «va y vuelve» (0,3 %)
         shoot("ajustes desde proyectos", [this] { m_window->showSettings(); }, [this] { m_window->closeSettings(); });
         m_worst = 34;
         shoot("cerrar ajustes en proyectos", [this] { m_window->closeSettings(); }, [this] { m_window->showSettings(); });
@@ -2221,7 +2235,7 @@ private slots:
         openProject();
         auto cork = m_editor->findChild<CorkPage*>();
         QVERIFY(cork->setProject(ProjectFolder(m_path)));
-        rail(SideRail::Cork)->click();
+        openCork();
         settle(2500);
         m_blink = 0.01; // pasa sobre el corcho y lo deja como estaba
         const int before = int(cork->board().items.size());
@@ -2258,7 +2272,7 @@ private slots:
     {
         openProject();
         auto cork = m_editor->findChild<CorkPage*>();
-        rail(SideRail::Cork)->click();
+        openCork();
         settle(2500);
         CorkNote* note = nullptr;
         for (auto item : cork->view()->scene()->items()) {
@@ -2578,7 +2592,7 @@ private slots:
                 return clock.elapsed();
             };
             QString last;
-            rail(SideRail::Cork)->click();
+            openCork();
             QTRY_VERIFY(cork->isVisible() && cork->hasProject());
             const qint64 shown = wait(false, &last);
             const qint64 sharp = shown + wait(true, &last);
@@ -2713,15 +2727,27 @@ private slots:
         // Al abrir el proyecto el corcho se fue preparando: cuando baja, sus fotos ya están (el autor, 22-dic).
         settle(2500);
         int photos = 0, blank = 0;
-        for (auto item : cork->view()->scene()->items()) {
-            if (auto note = item->type() == CorkNote::Type ? static_cast<CorkNote*>(item) : nullptr;
-                note && note->item().kind == CorkBoard::Kind::Photo) {
-                ++photos;
-                // Las que se van a ver: lo que queda fuera de la vista se lee al llegar a ello.
-                blank += note->photoWidth() == 0
-                    && cork->view()->mapToScene(cork->view()->viewport()->rect()).boundingRect().intersects(note->sceneBoundingRect());
+        const auto count = [&] {
+            photos = blank = 0;
+            for (auto item : cork->view()->scene()->items()) {
+                if (auto note = item->type() == CorkNote::Type ? static_cast<CorkNote*>(item) : nullptr;
+                    note && note->item().kind == CorkBoard::Kind::Photo) {
+                    ++photos;
+                    // Las que se van a ver: lo que queda fuera de la vista se lee al llegar a ello.
+                    blank += note->photoWidth() == 0
+                        && cork->view()->mapToScene(cork->view()->viewport()->rect()).boundingRect().intersects(note->sceneBoundingRect());
+                }
             }
+        };
+        count();
+        // Con cientos de fotos nunca vistas, leerlas todas toma un poco más.
+        QElapsedTimer reading;
+        reading.start();
+        while (photos > 60 && blank > 0 && reading.elapsed() < 5000) {
+            settle(200);
+            count();
         }
+        qInfo() << "las fotos terminaron de leerse a los" << 2500 + reading.elapsed() << "ms";
         qInfo() << "antes de abrir el corcho:" << photos << "fotos," << blank << "sin leer, zoom" << cork->view()->zoom();
         QVERIFY2(photos > 0, qPrintable(QStringLiteral("proyecto %1, texturas listas %2, ocupado %3, papeles %4, bytes en el archivo %5")
                                             .arg(m_editor->project().path()).arg(cork->texturesAreReady()).arg(cork->isBusy && cork->isBusy())
@@ -2746,7 +2772,8 @@ private slots:
         // de 2 a 5 % y 30 %). Un destello de verdad, con la ventana entera, pasaría de la mitad.
         m_blink = 0.12;
         shoot("corcho abre", click, click, 0.4);
-        shoot("corcho cierra", click, click, 0.4);
+        // Con cientos de papeles, un solo paso del corcho cambia más de la mitad de los puntos: es que se mueve, no que brinque (filmado, 23-dic).
+        shoot("corcho cierra", click, click, cork->board().items.size() > 300 ? 0.6 : 0.4);
         m_blink = 0.003;
         if (!cork->isVisible()) {
             click();

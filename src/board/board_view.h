@@ -62,6 +62,9 @@ public:
      */
     static void drawLook(QPainter* _painter, const QRectF& _area, const QPixmap& _look,
                          qreal _lookScale, qreal _deviceScale, qreal _ratio, bool _smooth, const QRectF& _body = {});
+    /** Con QImage, que se puede pintar en cualquier hilo. _edge: la orilla que se suaviza hacia adentro, en puntos del lienzo. */
+    static void drawLook(QPainter* _painter, const QRectF& _area, const QImage& _look, qreal _lookScale, qreal _deviceScale,
+                         qreal _ratio, bool _smooth, const QRectF& _body = {}, qreal _edge = 2);
 
 protected:
     /** A dónde lleva el doble toque con dos dedos. */

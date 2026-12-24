@@ -384,6 +384,29 @@ private slots:
         QVERIFY(!Updates::isDue());
     }
 
+    /** Lo mismo con el repositorio de verdad: AULA_INTERNET=1. */
+    void thePublishedVersionIsFound()
+    {
+        if (!qEnvironmentVariableIsSet("AULA_INTERNET")) {
+            QSKIP("Sale a internet: AULA_INTERNET=1");
+        }
+        const QString own = QApplication::applicationVersion();
+        QApplication::setApplicationVersion("0.1.0");
+        const auto restore = qScopeGuard([own] {
+            QApplication::setApplicationVersion(own);
+            QSettings().remove("actualizaciones");
+        });
+        MainWindow window;
+        window.resize(1280, 860);
+        window.show();
+        window.checkUpdates(true);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QWidget*>("avisoVersion"), 20000);
+        QTest::qWait(700);
+        if (const QString picture = qEnvironmentVariable("AULA_CAPTURA_AVISO"); !picture.isEmpty()) {
+            window.grab().save(picture + "-publicada.png");
+        }
+    }
+
     /** Lo que solo está en iCloud y no cambió se copia de la copia anterior, sin bajarlo; lo que cambió, del original. */
     void backupsDoNotDownloadWhatTheyHave()
     {

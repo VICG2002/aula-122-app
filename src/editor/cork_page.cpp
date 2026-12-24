@@ -126,8 +126,12 @@ public:
     /** Cómo se ve al salir y al llegar: la copia exacta de lo que había en pantalla en cada lado. */
     void setLooks(const QPixmap& _start, const QPixmap& _end)
     {
-        m_start = _start;
-        m_sheet = _end.isNull() ? _start : _end;
+        // Como QImage: se pintan desde varios hilos.
+        m_start = _start.toImage();
+        m_sheet = _end.isNull() ? m_start : _end.toImage();
+        m_start.setDevicePixelRatio(1);
+        m_sheet.setDevicePixelRatio(1);
+        m_drawn = {};
     }
     /** De 0 (se ve como al salir) a 1 (como al llegar). */
     void setMix(qreal _mix) { m_mix = qBound(0.0, _mix, 1.0); }
@@ -166,23 +170,60 @@ protected:
             painter.drawRoundedRect(m_rect.adjusted(-i * 3.0, -i * 2.0, i * 3.0, i * 3.0 + 8), i * 3.0, i * 3.0);
         }
         painter.restore();
-        // Las dos son opacas: la de llegada entera y encima la de salida desvaneciéndose. Así nunca
-        // hay un cuadro en que se transparente el corcho (lo que pasa si las dos van a medias).
-        painter.drawPixmap(m_rect, m_sheet, QRectF(QPointF(), QSizeF(m_sheet.size())));
         if (m_blank) {
             painter.fillRect(m_rect, QColor(30, 20, 10));
+            return;
         }
-        if (!m_start.isNull() && m_mix < 1.0) {
-            painter.setOpacity(m_opacity * (1.0 - m_mix));
-            painter.drawPixmap(m_rect, m_start, QRectF(QPointF(), QSizeF(m_start.size())));
+        // Al llegar mide casi lo que la ventana: estirarla y desvanecerla en un solo núcleo eran 20 ms por cuadro a 2× (23-dic). Se
+        // arma por franjas, entre núcleos, a la medida de la pantalla; y ya posada, mientras se desvanece, no se vuelve a armar.
+        const qreal ratio = devicePixelRatioF();
+        const QRect area = QRectF(m_rect.topLeft() * ratio, m_rect.size() * ratio).toAlignedRect() & QRect(QPoint(), (QSizeF(size()) * ratio).toSize());
+        if (area.isEmpty()) {
+            return;
         }
+        if (const Drawn now { m_rect, m_mix, area }; !m_drawn.is(now)) {
+            m_drawn = now;
+            if (m_face.width() < area.width() || m_face.height() < area.height()) {
+                m_face = QImage(m_face.size().expandedTo(area.size()), QImage::Format_ARGB32_Premultiplied);
+            }
+            uchar* const bits = m_face.bits();
+            const auto line = m_face.bytesPerLine();
+            Parallel::rows(area.height(), 64, [&](int _from, int _to) {
+                QImage band(bits + _from * line, area.width(), _to - _from, line, QImage::Format_ARGB32_Premultiplied);
+                band.fill(Qt::transparent);
+                QPainter p(&band);
+                p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+                p.translate(-area.x(), -area.y() - _from);
+                p.scale(ratio, ratio);
+                // Las dos son opacas: la de llegada entera y encima la de salida desvaneciéndose. Así nunca
+                // hay un cuadro en que se transparente el corcho (lo que pasa si las dos van a medias).
+                p.drawImage(m_rect, m_sheet, QRectF(m_sheet.rect()));
+                if (!m_start.isNull() && m_mix < 1.0) {
+                    p.setOpacity(1.0 - m_mix);
+                    p.drawImage(m_rect, m_start, QRectF(m_start.rect()));
+                }
+            });
+        }
+        QImage face(m_face.constBits(), area.width(), area.height(), m_face.bytesPerLine(), QImage::Format_ARGB32_Premultiplied);
+        face.setDevicePixelRatio(ratio);
+        painter.setRenderHint(Motion::kExactCopy);
+        painter.drawImage(QPointF(area.topLeft()) / ratio, face);
     }
 
 private:
-    QPixmap m_start;
+    /** De qué es lo que ya está armado en m_face. */
+    struct Drawn {
+        QRectF rect;
+        qreal mix = -1;
+        QRect area;
+        bool is(const Drawn& _other) const { return rect == _other.rect && mix == _other.mix && area == _other.area; }
+    };
+    QImage m_start;
+    QImage m_sheet;
+    QImage m_face;
+    Drawn m_drawn;
     qreal m_mix = 1.0;
     bool m_blank = false;
-    QPixmap m_sheet;
     QRectF m_rect;
     qreal m_opacity = 1.0;
 };
@@ -2796,11 +2837,16 @@ void CorkPage::selectAll()
             return;
         }
     }
-    for (auto item : m_scene->items()) {
-        if (item->type() == CorkNote::Type) {
-            item->setSelected(true);
+    // Con un solo aviso: uno por papel recorría el corcho entero cada vez.
+    {
+        const QSignalBlocker quiet(m_scene);
+        for (auto item : m_scene->items()) {
+            if (item->type() == CorkNote::Type) {
+                item->setSelected(true);
+            }
         }
     }
+    emit m_scene->selectionChanged();
 }
 
 // --- Zoom ---
@@ -3451,6 +3497,72 @@ void CorkPage::renderPending()
     }
 }
 
+void CorkPage::fadeOn(CorkNote* _note)
+{
+    if (m_fading.isEmpty()) {
+        QTimer::singleShot(12, this, [this] {
+            const auto notes = std::exchange(m_fading, {});
+            for (auto note : notes) {
+                note->update();
+            }
+        });
+    }
+    m_fading.insert(_note);
+}
+
+struct CorkPage::Births {
+    QVector<CorkNote::Birth> list;
+    qreal each = 0.1; //!< lo que cuesta cada uno, en ms, ya repartido
+};
+
+bool CorkPage::bear(CorkNote* _note, qreal _scale, bool _urgent)
+{
+    if (!m_births) {
+        m_births = std::make_unique<Births>();
+    }
+    // Unos 3 ms juntándolos y otros 4 pintándolos entre los núcleos, según lo que costaron los últimos.
+    const int most = int(qBound(6.0, 4 / m_births->each, 60.0));
+    if (!_urgent && !m_wholeFrame && (m_births->list.size() >= most || (m_frameClock.isValid() && m_frameClock.elapsed() >= 4))) {
+        return false;
+    }
+    m_births->list.append(_note->birth(_scale));
+    _note->setBornIn(m_frame);
+    return true;
+}
+
+void CorkPage::bearAll()
+{
+    if (!m_births || m_births->list.isEmpty()) {
+        return;
+    }
+    const auto list = std::exchange(m_births->list, {});
+    QElapsedTimer clock;
+    clock.start();
+    QVector<QImage> images(list.size());
+    QImage* const out = images.data();
+    Parallel::rows(int(list.size()), 1, [&](int _from, int _to) {
+        for (int i = _from; i < _to; ++i) {
+            out[i] = CorkNote::finished(list.at(i).look, list.at(i).scale, list.at(i).halves);
+        }
+    });
+    if (list.size() >= 4) {
+        m_births->each = std::max(0.01, (m_births->each + clock.nsecsElapsed() / 1e6 / list.size()) / 2);
+    }
+    for (int i = 0; i < list.size(); ++i) {
+        list.at(i).note->born(images.at(i), list.at(i).scale);
+    }
+}
+
+void CorkPage::rememberNote(CorkNote* _note)
+{
+    m_byId.insert(_note->id(), _note);
+}
+
+int CorkPage::papersPending() const
+{
+    return int(m_renderQueue.size() + m_flying.size());
+}
+
 void CorkPage::forgetNote(CorkNote* _note)
 {
     if (_note->scene()) {
@@ -3458,6 +3570,10 @@ void CorkPage::forgetNote(CorkNote* _note)
     }
     m_renderQueue.removeAll(_note);
     m_queued.remove(_note);
+    m_fading.remove(_note);
+    if (m_byId.value(_note->id()) == _note) {
+        m_byId.remove(_note->id());
+    }
     m_flying.removeIf([_note](const auto& _one) { return _one.value() == _note; });
     m_pageRequests.remove(_note);
     if (m_cropping == _note) {
@@ -3597,13 +3713,17 @@ bool CorkPage::trimCaches(bool _spare)
     }
     const qint64 before = total;
     // Primero lo que hace más que no se ve.
-    std::sort(notes.begin(), notes.end(), [](CorkNote* _a, CorkNote* _b) { return _a->lastFrame() < _b->lastFrame(); });
+    // Escondido, primero lo que más pesa: unas cuantas páginas grandes hacían soltar cientos de fotos chicas, y el corcho bajaba
+    // con todas en blanco (23-dic, con un proyecto de nivel 10).
+    std::sort(notes.begin(), notes.end(), [away](CorkNote* _a, CorkNote* _b) {
+        return away ? _a->cacheBytes() > _b->cacheBytes() : _a->lastFrame() < _b->lastFrame();
+    });
     for (auto note : notes) {
         if (total <= kBudget * 3 / 4 || (!away && note->lastFrame() >= m_frame - 1)) {
             break;
         }
         total -= note->cacheBytes();
-        note->dropCache();
+        _spare || away ? note->dropCache() : note->shrinkCache();
         // Lejos de la vista, la foto también se reduce: con cientos de fotos, sus imágenes
         // grandes eran lo que llenaba la memoria (900 MB con 300). La nítida vuelve de la
         // caché del disco en cuanto se ve.
@@ -3619,6 +3739,9 @@ bool CorkPage::trimCaches(bool _spare)
 
 CorkNote* CorkPage::note(const QString& _id) const
 {
+    if (auto known = m_byId.value(_id); known && known->scene() == m_scene) {
+        return known;
+    }
     for (auto item : m_scene->items()) {
         if (item->type() == CorkNote::Type && static_cast<CorkNote*>(item)->id() == _id) {
             return static_cast<CorkNote*>(item);

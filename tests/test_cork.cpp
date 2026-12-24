@@ -62,6 +62,7 @@
 #include <QTreeWidget>
 #include "theme/glass_panel.h"
 #include <QToolTip>
+#include <QPdfWriter>
 #include <QProcess>
 #include <QtTest>
 #include <sys/resource.h>
@@ -4700,6 +4701,94 @@ private slots:
         }
     }
 
+    /** Pintar los papeles entre núcleos, junto con el corcho, no puede cambiar lo que se ve ni quién tapa a quién. */
+    void papersLookTheSameInPieces()
+    {
+        const auto p = project();
+        QVERIFY(p.writeDocument("texto.md", longScreenplay(6)));
+        CorkPage page;
+        page.resize(1200, 800);
+        page.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&page));
+        QVERIFY(page.setProject(p));
+        using Kind = CorkBoard::Kind;
+        const QString photo = m_root.filePath("pieza.png");
+        QImage blue(600, 400, QImage::Format_RGB32);
+        blue.fill(QColor("#3366aa"));
+        QVERIFY(blue.save(photo));
+        QList<CorkNote*> all;
+        for (int i = 0; i < 36; ++i) {
+            // Encimados a propósito: el orden importa.
+            const QPointF at((i % 9) * 150 - 600, (i / 9) * 190 - 380);
+            const Kind kind = i % 4 == 0 ? Kind::PostIt : i % 4 == 1 ? Kind::Card : i % 4 == 2 ? Kind::Pin : Kind::Photo;
+            if (kind == Kind::Photo) {
+                page.addPhotos({ photo }, at);
+                all << static_cast<CorkNote*>(notes(page).last());
+            } else {
+                all << page.addNote(kind, {}, CorkBoard::Ruling(i % 3), at, false);
+                all.last()->setText(kind == Kind::Pin ? QString() : QStringLiteral("Una idea que se lee"));
+            }
+        }
+        QVERIFY(page.addPage("texto.md", 0, QPointF(0, 0)));
+        for (int i = 0; i + 5 < all.size(); i += 4) {
+            page.addThread(all.at(i), all.at(i + 5));
+        }
+        page.commit();
+        const auto shot = [&](bool _apart) {
+            page.setOneByOne(_apart);
+            const qreal ratio = page.view()->viewport()->devicePixelRatioF();
+            QImage look(page.view()->viewport()->size() * ratio, QImage::Format_RGB32);
+            look.setDevicePixelRatio(ratio);
+            page.view()->viewport()->render(&look, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return look;
+        };
+        for (const int chosen : { 0, 1, 30 }) { // sin elegir, uno en medio del montón, y muchos
+            for (const qreal zoom : { 0.1, 0.33, 0.9, 1.4 }) {
+                page.view()->scene()->clearSelection();
+                page.view()->setView(QPointF(0, 0), zoom);
+                QTRY_VERIFY(page.photosPending() == 0 && page.papersPending() == 0 && page.view()->settled());
+                for (int i = 0; i < chosen; ++i) {
+                    all.at((i + 13) % all.size())->setSelected(true);
+                }
+                QTest::qWait(500); // que termine de fundirse y de asentarse
+                for (const bool moving : { false, true }) {
+                    if (moving) {
+                        page.view()->setZoom(zoom * 1.07, page.view()->viewport()->rect().center());
+                    }
+                    // Si algo terminó de llegar entre una y otra, no se está comparando lo mismo: otra vez.
+                    QImage apart = shot(true), together = shot(false);
+                    for (int i = 0; i < 40 && shot(true) != apart; ++i) {
+                        QTest::qWait(50);
+                        apart = shot(true);
+                        together = shot(false);
+                    }
+                    int worst = 0, many = 0;
+                    QPoint where;
+                    for (int y = 0; y < apart.height(); ++y) {
+                        for (int x = 0; x < apart.width(); ++x) {
+                            const QRgb a = apart.pixel(x, y), b = together.pixel(x, y);
+                            const int far = std::max({ std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b)) });
+                            many += far > 24;
+                            where = far > worst ? QPoint(x, y) : where;
+                            worst = std::max(worst, far);
+                        }
+                    }
+                    const QString folder = qEnvironmentVariable("AULA_CORCHO_CAPTURAS");
+                    if (many > 200 && !folder.isEmpty()) {
+                        apart.save(folder + "/uno-por-uno.png");
+                        together.save(folder + "/juntos.png");
+                    }
+                    QVERIFY2(many <= apart.width() * apart.height() / 2000,
+                             qPrintable(QStringLiteral("elegidos %1, a %2, en movimiento %3: %4 puntos distintos, el peor %5 en %6, %7")
+                                            .arg(chosen).arg(zoom).arg(moving).arg(many).arg(worst).arg(where.x()).arg(where.y())));
+                    if (qEnvironmentVariableIsSet("AULA_CORCHO_MEDIR")) {
+                        qInfo() << chosen << zoom << moving << "distintos" << many << "peor" << worst << where;
+                    }
+                }
+            }
+        }
+    }
+
     void shadowsHoldStillWhileZooming()
     {
         // El autor, 22-dic: «que las sombras no tengan flicker al hacer zoom in, zoom out».
@@ -5161,6 +5250,279 @@ private slots:
             QVERIFY(page.setProject(p));
             page.zoomToFit();
             waitReady(page, "al volver a abrir", 60000);
+        }
+    }
+
+    /**
+     * Un corcho de nivel 10 (el autor, 23-dic: «debería de aguantar el nivel 10 de carpeta sin sudar»): de todo lo que se
+     * puede clavar, revuelto. AULA_CORCHO_DIEZ=<papeles> para medir (900 es el del proyecto de nivel 10); sin ella, 400.
+     * AULA_CORCHO_PASO=<nombre> repite un solo movimiento 20 s y dice su pid, para perfilar con `sample`.
+     */
+    void aLevelTenCork()
+    {
+        const bool measuring = qEnvironmentVariableIsSet("AULA_CORCHO_DIEZ");
+        const int count = measuring ? qEnvironmentVariableIntValue("AULA_CORCHO_DIEZ") : 400;
+        const QString only = qEnvironmentVariable("AULA_CORCHO_PASO");
+        auto p = project();
+        QVERIFY(p.writeDocument("texto.md", longScreenplay(measuring ? 240 : 60)));
+        const QString stamp = QString::number(QDateTime::currentMSecsSinceEpoch());
+        QDir(p.path()).mkpath("corcho");
+        // 40 fotos distintas de 4000×3000; cada papel, su propio archivo (enlazado, para no llenar el disco).
+        const int photoCount = std::max(1, count * 17 / 100), kinds = std::min(photoCount, measuring ? 40 : 6);
+        for (int i = 0; i < kinds; ++i) {
+            QImage image(4000, 3000, QImage::Format_RGB32);
+            QPainter painter(&image);
+            painter.fillRect(image.rect(), QColor::fromHsv((i * 37) % 360, 120, 200));
+            painter.setPen(QPen(Qt::white, 40));
+            for (int k = 0; k < 30; ++k) {
+                painter.drawLine(QPoint((k * 137 + i * 11) % 4000, 0), QPoint((k * 71 + i * 29) % 4000, 3000));
+            }
+            painter.end();
+            QVERIFY(image.save(m_root.filePath(QString("diez %1.jpg").arg(i)), "JPG", 85));
+        }
+        for (int i = 0; i < photoCount; ++i) {
+            QVERIFY(QFile::link(m_root.filePath(QString("diez %1.jpg").arg(i % kinds)), p.path() + QString("/corcho/%1-%2.jpg").arg(stamp).arg(i)));
+        }
+        const QString pdf = m_root.filePath(stamp + ".pdf");
+        {
+            QPdfWriter writer(pdf);
+            QPainter painter(&writer);
+            for (int i = 0; i < 12; ++i) {
+                i ? void(writer.newPage()) : void();
+                painter.drawText(QRect(400, 400, 8000, 8000), Qt::TextWordWrap, QString("Hoja %1 del dossier. ").arg(i).repeated(120));
+            }
+        }
+        const QString pdfFile = p.addPdf(pdf).file;
+        QVERIFY(!pdfFile.isEmpty());
+        QStringList people;
+        for (int i = 0; i < std::min(60, std::max(4, count * 4 / 100)); ++i) {
+            const auto one = p.addMemoryEntry("personajes", QString("PERSONA %1").arg(i));
+            QVERIFY(p.setMemoryPhoto(one.file, m_root.filePath(QString("diez %1.jpg").arg(i % kinds))));
+            people << one.file;
+        }
+        using Kind = CorkBoard::Kind;
+        QRandomGenerator random(10);
+        CorkBoard board;
+        const auto postIts = CorkBoard::postItColors(), cards = CorkBoard::cardColors();
+        const int columns = int(std::ceil(std::sqrt(count * 1.5)));
+        int photo = 0;
+        for (int i = 0; i < count; ++i) {
+            const int turn = i % 100;
+            CorkBoard::Item item;
+            item.id = CorkBoard::newId();
+            item.kind = turn < 42 ? Kind::PostIt : turn < 66 ? Kind::Card : turn < 83 ? Kind::Photo : turn < 92 ? Kind::Page : turn < 96 ? Kind::Credential : Kind::Pin;
+            QSizeF size = CorkBoard::defaultSize(item.kind);
+            item.pinStyle = CorkBoard::PinStyle(i % 4);
+            switch (item.kind) {
+            case Kind::PostIt:
+                item.color = postIts.at(i % postIts.size()).first;
+                item.text = QString("Idea %1: que llegue tarde y nadie le crea lo que vio").arg(i);
+                item.font = i % 3 ? QString() : QString("Marker Felt");
+                item.spans = { { 0, 4, 1 } };
+                break;
+            case Kind::Card:
+                item.color = cards.at(i % cards.size()).first;
+                item.ruling = CorkBoard::Ruling(i % 3);
+                item.text = QString("ESCENA %1\nEntra, mira la mesa vacía y se sienta sin quitarse el abrigo.\nNadie habla.").arg(i);
+                break;
+            case Kind::Photo:
+                item.file = QString("corcho/%1-%2.jpg").arg(stamp).arg(photo++ % photoCount);
+                size = QSizeF(CorkBoard::inches(5), CorkBoard::inches(3.75));
+                item.caption = i % 3 == 0;
+                item.text = item.caption ? QString("Locación %1").arg(i) : QString();
+                item.link = i % 9 == 0 && item.caption ? QStringLiteral("https://www.youtube.com/watch?v=abcdefghijk") : QString();
+                break;
+            case Kind::Page:
+                item.file = i % 3 ? QStringLiteral("texto.md") : pdfFile;
+                item.page = i % 12;
+                break;
+            case Kind::Credential:
+                item.file = people.at(i % people.size());
+                break;
+            case Kind::Pin:
+                item.pinStyle = CorkBoard::PinStyle(i % 3);
+                break;
+            }
+            item.rect = QRectF(QPointF((i % columns) * 380 + random.bounded(120), (i / columns) * 380 + random.bounded(120)), size);
+            board.items.append(item);
+        }
+        const auto threadColors = CorkBoard::threadColors();
+        for (int i = 0; i + columns + 1 < count; i += 3) {
+            board.threads.append({ board.items.at(i).id, board.items.at(i + (i % 2 ? 1 : columns)).id, threadColors.at(i % threadColors.size()).first });
+        }
+        QDir(p.path()).mkpath(".aula");
+        {
+            QFile file(QDir(p.path()).filePath(CorkBoard::kFile));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(board.toJson());
+        }
+
+        // Para usarlo después en la app entera: AULA_PROYECTO=<carpeta> build/test_fluidity.
+        if (const QString copy = qEnvironmentVariable("AULA_CORCHO_GUARDAR"); !copy.isEmpty()) {
+            QCOMPARE(QProcess::execute("/bin/cp", { "-RL", p.path(), copy }), 0);
+            return;
+        }
+
+        const auto memory = [] {
+            task_vm_info_data_t info{};
+            mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
+            task_info(mach_task_self(), TASK_VM_INFO, task_info_t(&info), &size);
+            return qint64(info.phys_footprint >> 20);
+        };
+        QVector<qreal> frames;
+        QElapsedTimer clock;
+        QHash<QString, int> late;
+        const auto frame = [&](const std::function<void()>& _move, CorkPage& _page) {
+            clock.start();
+            _move();
+            _page.view()->viewport()->repaint();
+            QCoreApplication::processEvents();
+            frames << clock.nsecsElapsed() / 1e6;
+        };
+        const auto report = [&](const QString& _what) {
+            auto sorted = frames;
+            std::sort(sorted.begin(), sorted.end());
+            const auto over = [&](qreal _ms) { return int(std::count_if(frames.begin(), frames.end(), [_ms](qreal _f) { return _f > _ms; })); };
+            late[_what] = over(16.7);
+            qInfo().noquote() << QStringLiteral("%1 mediana %2  p95 %3  peor %4 ms; tarde %5 de %6 (a 120: %7); memoria %8 MB")
+                                     .arg(_what, -28).arg(sorted.at(sorted.size() / 2), 5, 'f', 1).arg(sorted.at(sorted.size() * 95 / 100), 5, 'f', 1)
+                                     .arg(sorted.last(), 5, 'f', 1).arg(over(16.7)).arg(frames.size()).arg(over(8.3)).arg(memory());
+            frames.clear();
+        };
+        // Hasta que nada queda por llegar ni por afinar.
+        const auto settle = [&](CorkPage& _page, const QString& _what) {
+            QElapsedTimer wait;
+            wait.start();
+            int quiet = 0;
+            qint64 sharp = 0;
+            while (wait.elapsed() < 60000 && quiet < 12) {
+                clock.start();
+                QTest::qWait(8);
+                _page.view()->viewport()->repaint();
+                frames << std::max(0.0, clock.nsecsElapsed() / 1e6 - 8);
+                const bool busy = _page.photosPending() > 0 || _page.papersPending() > 0;
+                quiet = busy ? 0 : quiet + 1;
+                sharp = busy ? wait.elapsed() : sharp;
+            }
+            qInfo().noquote() << QStringLiteral("%1 a la vista %3, todo nítido a los %2 ms").arg(_what, -28).arg(sharp).arg(_page.view()->items(_page.view()->viewport()->rect()).size());
+            report(_what);
+        };
+        for (int round = 0; round < 2; ++round) {
+            CorkPage page;
+            page.resize(1440, 900);
+            clock.start();
+            QVERIFY(page.setProject(p));
+            page.show();
+            page.view()->viewport()->repaint();
+            qInfo().noquote() << QStringLiteral("== %1 papeles, %2: abrir %3 ms").arg(count).arg(round ? "al reabrir" : "la primera vez").arg(clock.elapsed());
+            QCOMPARE(notes(page).size(), count);
+            settle(page, "abrir");
+            page.zoomToFit();
+            settle(page, "ver todo");
+            const auto middle = [&] { return page.view()->viewport()->rect().center(); };
+            const auto pinch = [&](qreal _to) {
+                const qreal from = page.view()->zoom();
+                for (int i = 1; i <= 70; ++i) {
+                    frame([&] { page.view()->setZoom(from * std::pow(_to / from, i / 70.0), middle()); }, page);
+                }
+            };
+            const auto walk = [&](const QPointF& _pixels, int _steps) {
+                for (int i = 0; i < _steps; ++i) {
+                    frame([&] { page.view()->setView(page.view()->center() + _pixels * (i % 60 < 30 ? 1 : -1) / page.view()->zoom(), page.view()->zoom()); }, page);
+                }
+            };
+            if (!only.isEmpty()) {
+                qInfo() << "perfil de" << only << "pid" << QCoreApplication::applicationPid();
+                const qreal zoom = only.section(':', 1, 1).toDouble();
+                page.view()->setView(QPointF(columns * 190, columns * 126), zoom > 0 ? zoom : 0.3);
+                settle(page, "antes");
+                QElapsedTimer time;
+                time.start();
+                while (time.elapsed() < 9000) {
+                    if (only.startsWith("pasear")) {
+                        walk({ 24, 14 }, 60);
+                    } else if (only.startsWith("elegir")) {
+                        frame([&] { page.selectAll(); }, page);
+                        frame([&] { page.view()->scene()->clearSelection(); }, page);
+                    } else if (only.startsWith("deshacer")) {
+                        frame([&] { page.addNote(CorkBoard::Kind::PostIt, {}, CorkBoard::Ruling::Blank, page.view()->center(), false); }, page);
+                        frame([&] { page.undo(); }, page);
+                    } else if (only.startsWith("abrir")) {
+                        frame([&] {
+                            page.closeProject();
+                            page.setProject(p);
+                        }, page);
+                        for (int i = 0; i < 25; ++i) {
+                            frame([] { QTest::qWait(4); }, page);
+                        }
+                    } else {
+                        const qreal home = page.view()->zoom();
+                        pinch(1.0);
+                        pinch(home);
+                    }
+                }
+                report(only);
+                return;
+            }
+            for (const qreal zoom : { 0.08, 0.15, 0.3, 0.6, 1.0 }) {
+                page.view()->setView(QPointF(columns * 190, columns * 126), zoom);
+                settle(page, QString("llegar al %1 %").arg(zoom * 100));
+                walk({ 24, 14 }, 120);
+                report(QString("pasear al %1 %").arg(zoom * 100));
+            }
+            page.view()->setView(QPointF(columns * 190, columns * 126), 1.0);
+            settle(page, "quieto");
+            pinch(0.08);
+            report("alejar");
+            pinch(1.0);
+            report("acercar");
+            settle(page, "nítido tras acercar");
+            pinch(0.25);
+            settle(page, "al 25 %");
+            for (int i = 0; i < 6; ++i) {
+                frame([&] { i % 2 ? page.view()->scene()->clearSelection() : page.selectAll(); }, page);
+            }
+            report("elegir todo / nada");
+            QList<CorkNote*> chosen;
+            for (auto item : notes(page)) {
+                if (chosen.size() < 100) {
+                    chosen << static_cast<CorkNote*>(item);
+                    item->setSelected(true);
+                }
+            }
+            for (int i = 0; i < 40; ++i) {
+                frame([&] { for (auto one : chosen) { one->moveBy(i < 20 ? 6 : -5, 3); } }, page);
+            }
+            report("arrastrar 100");
+            frame([&] { page.commit(); }, page);
+            report("soltarlos");
+            for (int i = 0; i < 4; ++i) {
+                frame([&] { i % 2 ? page.redo() : page.undo(); }, page);
+            }
+            report("deshacer y rehacer");
+            for (int i = 0; i < 10; ++i) {
+                frame([&] { page.addNote(CorkBoard::Kind::PostIt, {}, CorkBoard::Ruling::Blank, page.view()->center() + QPointF(i * 40, 0), false); }, page);
+            }
+            report("clavar uno");
+            page.view()->setZoom(0.8, middle());
+            settle(page, "de cerca");
+            page.addNote(CorkBoard::Kind::PostIt, {}, CorkBoard::Ruling::Blank, page.view()->center(), true);
+            for (const QChar letter : QStringLiteral("que nadie le crea lo que vio")) {
+                frame([&] { QTest::keyClick(page.view()->viewport(), Qt::Key(letter.toUpper().unicode()), Qt::NoModifier); }, page);
+            }
+            report("escribir");
+            QTest::keyClick(page.view()->viewport(), Qt::Key_Escape);
+            frame([&] { QVERIFY(page.saveNow()); }, page);
+            report("guardar");
+            for (int i = 0; i < 11; ++i) {
+                page.undo(); // lo clavado y lo escrito: la vuelta que sigue abre lo mismo
+            }
+            while (page.board().items.size() > count) {
+                page.undo();
+            }
+            QVERIFY(page.saveNow());
+            QCOMPARE(int(page.board().items.size()), count);
+            QCOMPARE(int(page.board().threads.size()), int(board.threads.size()));
         }
     }
 

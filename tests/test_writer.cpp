@@ -46,6 +46,7 @@
 #include <QWheelEvent>
 #include <QScopeGuard>
 #include "theme/theme.h"
+#include "theme/turns.h"
 #include <QMenu>
 #include <QToolButton>
 #include <QNativeGestureEvent>
@@ -1073,6 +1074,29 @@ private slots:
             QVERIFY(right(shot()));
             QTest::qWait(30);
         }
+    }
+
+    void theMatLoadsFast()
+    {
+        // Cuánto tarda la mesa de proyectos en estar entera: la primera vez de todas (se hace) y las siguientes (se lee).
+        const QString kept = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/tapete";
+        QVERIFY2(kept.contains("/test_writer/"), qPrintable(kept)); // la caché de las pruebas, nunca la de Aula
+        QDir(kept).removeRecursively();
+        qint64 took[3] = {};
+        for (qint64& one : took) {
+            QElapsedTimer clock;
+            clock.start();
+            CuttingMat mat;
+            int done = 0;
+            mat.preload(75, [&] { ++done; });
+            while (done < 2 && clock.elapsed() < 30000) {
+                QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 5);
+            }
+            QCOMPARE(done, 2);
+            one = clock.elapsed();
+            Turns::line(Turns::Turn::Quiet).waitForDone();
+        }
+        qInfo() << "la mesa de proyectos: hacerla" << took[0] << "ms; leerla" << took[1] << "ms y" << took[2] << "ms";
     }
 
     void projectsOpenFast()

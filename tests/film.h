@@ -280,7 +280,8 @@ public:
     bool notify(QObject* _receiver, QEvent* _event) override
     {
         auto& film = Film::instance();
-        if (!film.rolling()) {
+        // Lo que pasa en otro hilo no detiene la ventana: el vigilante de archivos espera a macOS 160 ms y salía como tirón (23-dic).
+        if (QThread::currentThread() != thread() || !film.rolling()) {
             return QApplication::notify(_receiver, _event);
         }
         const bool frame = _event->type() == QEvent::UpdateRequest && _receiver == film.window();

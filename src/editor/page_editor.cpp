@@ -1585,8 +1585,31 @@ void PageEditor::showProjectPage()
     selectCurrentDocumentInList();
 }
 
+namespace {
+/**
+ * El árbol anima lo que se despliega, también si lo despliega el programa: Memoria llegaba con el grupo plegado y se abría ya a la
+ * vista (23-dic). La animación es solo para lo que se pica.
+ */
+class NoTreeAnimation
+{
+public:
+    explicit NoTreeAnimation(QTreeWidget* _tree)
+        : m_tree(_tree)
+        , m_before(_tree->isAnimated())
+    {
+        m_tree->setAnimated(false);
+    }
+    ~NoTreeAnimation() { m_tree->setAnimated(m_before); }
+
+private:
+    QTreeWidget* m_tree;
+    bool m_before;
+};
+} // namespace
+
 void PageEditor::selectCurrentDocumentInList()
 {
+    const NoTreeAnimation still(m_tree);
     const QSignalBlocker blocker(m_tree);
     m_tree->setCurrentItem(nullptr);
     m_tree->clearSelection();
@@ -1604,8 +1627,9 @@ void PageEditor::selectCurrentDocumentInList()
     for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
         const QString active = comparing() && m_compareActive ? m_compare->file() : m_file;
         if (opensAFile(*it) && (*it)->data(0, kFileRole).toString() == active) {
-            // No se despliega nada por su cuenta: lo plegado se queda plegado.
             m_tree->setCurrentItem(*it);
+            // Con la lista escondida, Qt deja para cuando se muestre el llegar hasta el elegido, y con él desplegar su grupo: ya se veía.
+            m_tree->scrollToItem(*it);
             return;
         }
     }
@@ -1613,6 +1637,7 @@ void PageEditor::selectCurrentDocumentInList()
 
 void PageEditor::reloadDocumentList()
 {
+    const NoTreeAnimation still(m_tree);
     const QSignalBlocker blocker(m_tree);
     const int scrolled = m_tree->verticalScrollBar()->value();
     m_memoryPage->setFolders({}); // suelta los renglones que se van

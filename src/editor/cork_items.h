@@ -195,6 +195,108 @@ private:
 // ---------------------------------------------------------------------------------------------
 // Un post-it, una ficha o una foto.
 
+/** Lo elegido, sutil: una línea fina pegada al papel. */
+inline void paintOutline(QPainter* _painter, const QRectF& _paper, qreal _lod)
+{
+    const qreal gap = 1.5 * screenUnit(_lod);
+    _painter->save();
+    _painter->setRenderHint(QPainter::Antialiasing, false);
+    QColor line = kSelection;
+    line.setAlpha(190);
+    _painter->setPen(QPen(line, 0)); // cosmético: un píxel a cualquier zoom
+    _painter->setBrush(Qt::NoBrush);
+    _painter->drawRect(_paper.adjusted(-gap, -gap, gap, gap));
+    _painter->restore();
+}
+/** La esquina para cambiar el tamaño. */
+inline void paintGrip(QPainter* _painter, const QRectF& _paper)
+{
+    _painter->setRenderHint(QPainter::Antialiasing);
+    _painter->setPen(QPen(QColor(0, 0, 0, 90), 1.2));
+    for (int i = 1; i <= 3; ++i) {
+        const qreal d = i * 4.5;
+        _painter->drawLine(QPointF(_paper.right() - d, _paper.bottom() - 2), QPointF(_paper.right() - 2, _paper.bottom() - d));
+    }
+}
+
+/**
+ * Lo que se pinta de un papel en este cuadro, en valores: lo decide el hilo de la interfaz (`CorkNote::frame`) y se pinta en
+ * varios núcleos a la vez, junto con el corcho y los hilos (`CorkView::drawBackground`). Con cientos de papeles a la vista,
+ * pintarlos uno por uno era la mitad de cada cuadro del pellizco (el autor, 23-dic: «debería aguantar el nivel 10 sin sudar»).
+ */
+struct NoteFrame {
+    enum class Kind { Nothing, Far, Look };
+    Kind kind = Kind::Nothing;
+    QPointF pos;
+    QRectF paper;
+    QRectF bounds; //!< todo lo que mancha, en unidades del corcho
+    // Muy lejos: un rectángulo de su color, con su sombra; la foto, en miniatura.
+    bool pin = false;
+    QPointF pinAt;
+    CorkBoard::PinStyle pinStyle = CorkBoard::PinStyle::Ball;
+    QColor color;
+    qreal down = 0;
+    QImage photo;
+    QRectF inner, source;
+    // De cerca: su imagen, y la anterior si se está fundiendo con ella.
+    QImage look, from;
+    QRectF area, fromArea;
+    qreal scale = 1, fromScale = 1, mix = 1;
+    qreal round = 0; //!< las esquinas redondas de la credencial
+    bool still = true;
+    bool chosen = false; //!< con muchos elegidos, su línea también va aquí (con pocos, encima: `CorkNote::paint`)
+
+    /** _painter ya está en el lugar del papel. */
+    void paint(QPainter* _painter, qreal _deviceScale, qreal _ratio, qreal _edge) const
+    {
+        if (kind == Kind::Far) {
+            paintFar(_painter, _deviceScale);
+        } else if (kind == Kind::Look) {
+            if (from.isNull()) {
+                BoardView::drawLook(_painter, area, look, scale, _deviceScale, _ratio, still, paper, _edge);
+                return;
+            }
+            // La anterior entera y la nueva encima, solo dentro de la tarjeta, que es opaca: así la mezcla es exacta y la
+            // sombra, que es la misma en las dos, no se suma.
+            BoardView::drawLook(_painter, fromArea, from, fromScale, _deviceScale, _ratio, still, paper, _edge);
+            QPainterPath card;
+            round > 0 ? card.addRoundedRect(paper, round, round) : card.addRect(paper);
+            _painter->save();
+            _painter->setClipPath(card, Qt::IntersectClip);
+            _painter->setOpacity(_painter->opacity() * mix);
+            BoardView::drawLook(_painter, area, look, scale, _deviceScale, _ratio, still, paper, _edge);
+            _painter->restore();
+        }
+    }
+
+private:
+    void paintFar(QPainter* _painter, qreal _deviceScale) const
+    {
+        const QRectF& r = paper;
+        _painter->save();
+        _painter->setRenderHint(QPainter::Antialiasing, true);
+        if (pin) {
+            drawPin(_painter, pinAt, color, pinStyle);
+            _painter->restore();
+            return;
+        }
+        _painter->setPen(Qt::NoPen);
+        // La sombra: lo que oscurece la de cerca, para que no brinque al pasar de una a otra. Suavizada: a esta
+        // distancia mide menos de un píxel, y sin suavizar aparecía y desaparecía al hacer zoom (el autor, 22-dic).
+        const QColor shade(40, 24, 10, 70); // café como las demás
+        const qreal under = 1.0 / qMax<qreal>(0.01, _deviceScale); // un píxel por debajo del papel
+        const qreal side = 4.8;
+        _painter->fillRect(QRectF(QPointF(r.left() + 2, r.bottom() - under), QPointF(r.right() + side, r.bottom() + down)), shade);
+        _painter->fillRect(QRectF(QPointF(r.right() - under, r.top() + 4), QPointF(r.right() + side, r.bottom() - under)), shade);
+        _painter->fillRect(r, color); // con la orilla suavizada: en píxeles enteros tapaba parte de la sombra
+        _painter->setRenderHint(QPainter::Antialiasing, false);
+        if (!photo.isNull()) {
+            _painter->drawImage(inner, photo, source);
+        }
+        _painter->restore();
+    }
+};
+
 class CorkNote : public QGraphicsItem
 {
 public:
@@ -206,9 +308,8 @@ public:
         setAcceptHoverEvents(true);
         setPos(_item.rect.topLeft());
         m_size = _item.rect.size();
-        if (hasText()) {
-            makeText();
-        }
+        m_unformed = hasText();
+        m_page->rememberNote(this);
     }
 
     ~CorkNote() override { m_page->forgetNote(this); }
@@ -225,7 +326,7 @@ public:
     {
         CorkBoard::Item item = m_item;
         item.rect = QRectF(pos(), m_size);
-        if (m_text) {
+        if (m_text) { // si todavía no se ha formado, lo que se leyó del disco
             item.text = m_text->toPlainText();
             item.spans = spansOf(m_text->document());
         }
@@ -325,8 +426,8 @@ public:
      */
     void holdLetters(bool _on)
     {
-        if (m_text) {
-            m_text->setCacheMode(_on ? QGraphicsItem::DeviceCoordinateCache : QGraphicsItem::NoCache);
+        if (words()) {
+            words()->setCacheMode(_on ? QGraphicsItem::DeviceCoordinateCache : QGraphicsItem::NoCache);
         }
     }
     /** Toma todo de _item (texto, tamaño, color, rayado); lo que no cambió no se toca. */
@@ -396,6 +497,7 @@ public:
         } else {
             delete m_text;
             m_text = nullptr;
+            m_unformed = false;
         }
         invalidate();
         m_page->noteGeometryChanged(this);
@@ -421,7 +523,7 @@ public:
     /** El nombre entero en su espacio: la letra baja hasta que quepa y, si ni así, termina en puntos. */
     void fitVideoName()
     {
-        if (!m_text) {
+        if (!words()) {
             return;
         }
         constexpr int kMost = 19, kLeast = 10;
@@ -432,7 +534,7 @@ public:
                 return;
             }
         }
-        QString name = m_text->toPlainText();
+        QString name = words()->toPlainText();
         while (!textFits() && name.size() > 1) {
             name = name.left(name.size() - 1).trimmed();
             setText(name + QChar(0x2026));
@@ -462,10 +564,10 @@ public:
         }
         if (!_name.isEmpty() && !editing()) {
             const QString waiting = VideoLinks::placeholder(m_item.link);
-            if (m_text && m_text->toPlainText() == waiting) {
+            if (words() && words()->toPlainText() == waiting) {
                 setText(_name);
                 fitVideoName();
-            } else if (!m_text && m_item.text == waiting) {
+            } else if (!words() && m_item.text == waiting) {
                 m_item.text = _name;
             }
         }
@@ -549,45 +651,60 @@ public:
     bool editing() const { return m_text && m_text->textInteractionFlags() != Qt::NoTextInteraction; }
     void startEditing(const QPointF& _local = QPointF(qQNaN(), qQNaN()))
     {
-        if (!m_text) {
+        if (!words()) {
             return;
         }
-        m_text->setEditing(true);
-        m_text->setVisible(true);
-        m_text->setFocus(Qt::MouseFocusReason);
-        auto cursor = m_text->textCursor();
+        words()->setEditing(true);
+        words()->setVisible(true);
+        words()->setFocus(Qt::MouseFocusReason);
+        auto cursor = words()->textCursor();
         if (!std::isnan(_local.x())) {
-            const int position = m_text->document()->documentLayout()->hitTest(
-                m_text->mapFromParent(_local), Qt::FuzzyHit);
+            const int position = words()->document()->documentLayout()->hitTest(
+                words()->mapFromParent(_local), Qt::FuzzyHit);
             cursor.setPosition(qMax(0, position));
-        } else if (m_leftAt >= 0 && m_leftAt < m_text->document()->characterCount()) {
+        } else if (m_leftAt >= 0 && m_leftAt < words()->document()->characterCount()) {
             cursor.setPosition(m_leftAt); // donde se quedó
         } else {
             cursor.movePosition(QTextCursor::End);
         }
-        m_text->setTextCursor(cursor);
+        words()->setTextCursor(cursor);
         update();
     }
     void stopEditing()
     {
         if (m_text) {
             m_leftAt = m_text->textCursor().position();
-            m_text->setEditing(false);
-            m_text->clearFocus();
-            m_text->setVisible(false);
+            words()->setEditing(false);
+            words()->clearFocus();
+            words()->setVisible(false);
         }
         invalidate();
     }
-    CorkNoteText* text() const { return m_text; }
+    CorkNoteText* text() const { return words(); }
+    /**
+     * Lo escrito se forma la primera vez que hace falta (al pintarlo, al pasar el ratón, al escribir): formar mil textos era casi
+     * todo lo que tardaba en abrir un corcho grande, y la mayoría está fuera de la vista (el autor, 23-dic).
+     */
+    CorkNoteText* words() const
+    {
+        if (m_unformed) {
+            auto self = const_cast<CorkNote*>(this);
+            self->m_unformed = false;
+            self->m_quiet = true; // el papel no cambió: nada que volver a pintar
+            self->makeText();
+            self->m_quiet = false;
+        }
+        return m_text;
+    }
     void setText(const QString& _text, const QVector<CorkBoard::Span>& _spans = {})
     {
-        if (!m_text) {
+        if (!words()) {
             return;
         }
         m_laying = true;
         m_leftAt = -1;
-        m_text->setPlainText(_text);
-        QTextDocument* doc = m_text->document();
+        words()->setPlainText(_text);
+        QTextDocument* doc = words()->document();
         putSpans(doc, _spans);
         m_laying = false;
         layoutText();
@@ -626,7 +743,7 @@ public:
         m_item.font = _family == QLatin1String("Helvetica Neue") ? QString() : _family;
         m_item.fontSize = _size;
         layoutText();
-        if (!textFits() && !m_text->toPlainText().isEmpty()) {
+        if (!textFits() && !words()->toPlainText().isEmpty()) {
             m_item = before;
             layoutText();
             return false;
@@ -647,7 +764,7 @@ public:
     /** false si en negritas ya no cabría (y entonces no cambia). */
     bool toggleEmphasis(Manuscript::Style _style)
     {
-        if (!m_text) {
+        if (!words()) {
             return true;
         }
         if (!fitsAfter([_style](QTextCursor& _cursor) {
@@ -656,7 +773,7 @@ public:
             })) {
             return false;
         }
-        QTextCursor cursor(m_text->document());
+        QTextCursor cursor(words()->document());
         cursor.select(QTextCursor::Document);
         Emphasis::toggle(cursor, _style);
         invalidate();
@@ -690,20 +807,20 @@ public:
     /** El formato del texto: letra, ancho y renglones. Luego lo acomoda (placeText). */
     void layoutText()
     {
-        if (!m_text) {
+        if (!words()) {
             return;
         }
         m_laying = true;
         QFont font(fontFamily());
         font.setPixelSize(qMax(6, qRound(fontSize())));
-        m_text->setFont(font);
-        m_text->setTextWidth(qMax<qreal>(20, m_size.width() - 2 * textMargin()));
+        words()->setFont(font);
+        words()->setTextWidth(qMax<qreal>(20, m_size.width() - 2 * textMargin()));
         const Qt::Alignment align = m_item.align == CorkBoard::HAlign::Center ? Qt::AlignHCenter
             : m_item.align == CorkBoard::HAlign::Right                       ? Qt::AlignRight
                                                                             : Qt::AlignLeft;
         const qreal line = m_item.kind == CorkBoard::Kind::Photo ? captionLine() : lineHeight();
         // Solo los párrafos que no lo tienen ya (cada cambio de formato es un paso de ⌘Z).
-        for (QTextBlock block = m_text->document()->begin(); block.isValid(); block = block.next()) {
+        for (QTextBlock block = words()->document()->begin(); block.isValid(); block = block.next()) {
             const QTextBlockFormat now = block.blockFormat();
             const bool lineOk = line > 0 ? (now.lineHeightType() == QTextBlockFormat::FixedHeight
                                             && qFuzzyCompare(now.lineHeight(), line))
@@ -732,11 +849,11 @@ public:
      */
     void placeText()
     {
-        if (!m_text) {
+        if (!words()) {
             return;
         }
         const bool card = m_item.kind == CorkBoard::Kind::Card;
-        QTextDocument* document = m_text->document();
+        QTextDocument* document = words()->document();
         const qreal docMargin = document->documentMargin();
         const qreal pitch = lineHeight();
         const bool photo = m_item.kind == CorkBoard::Kind::Photo;
@@ -785,15 +902,15 @@ public:
             }
             y += qMax<qreal>(0, extra);
         }
-        m_text->setPos(textMargin() - docMargin, y);
+        words()->setPos(textMargin() - docMargin, y);
     }
 
     /** ¿El texto (de _height de alto) cabe en el papel? */
     bool heightFits(qreal _height) const
     {
-        return m_textTop + _height - m_text->document()->documentMargin() <= m_size.height() - textBottom() + 0.5;
+        return m_textTop + _height - words()->document()->documentMargin() <= m_size.height() - textBottom() + 0.5;
     }
-    bool textFits() const { return !m_text || heightFits(m_text->document()->size().height()); }
+    bool textFits() const { return !words() || heightFits(words()->document()->size().height()); }
     /**
      * ¿Cabría el texto después de _edit (que se hace sobre una copia, con el cursor de ahora)?
      * Un cambio que no lo hace crecer siempre pasa (una nota vieja que ya no cabía se puede borrar).
@@ -804,12 +921,12 @@ public:
         QTextCursor cursor = trialCursor(trial.get());
         _edit(cursor);
         const qreal height = trial->size().height();
-        return heightFits(height) || height <= m_text->document()->size().height() + 0.01;
+        return heightFits(height) || height <= words()->document()->size().height() + 0.01;
     }
     /** Una copia de lo escrito, con su letra y su ancho, para probar cambios. */
     std::unique_ptr<QTextDocument> trialCopy() const
     {
-        const QTextDocument* doc = m_text->document();
+        const QTextDocument* doc = words()->document();
         std::unique_ptr<QTextDocument> trial(doc->clone());
         trial->setDefaultFont(doc->defaultFont());
         trial->setDocumentMargin(doc->documentMargin());
@@ -819,7 +936,7 @@ public:
     /** El cursor de ahora, en esa copia. */
     QTextCursor trialCursor(QTextDocument* _trial) const
     {
-        const QTextCursor now = m_text->textCursor();
+        const QTextCursor now = words()->textCursor();
         QTextCursor cursor(_trial);
         cursor.setPosition(qMin(now.anchor(), _trial->characterCount() - 1));
         cursor.setPosition(qMin(now.position(), _trial->characterCount() - 1), QTextCursor::KeepAnchor);
@@ -848,10 +965,10 @@ public:
     /** El alto más chico del papel para que su texto quepa con este ancho. */
     qreal minimumTextHeight() const
     {
-        if (!m_text || m_text->toPlainText().isEmpty()) {
+        if (!words() || words()->toPlainText().isEmpty()) {
             return 0;
         }
-        return m_textTop + m_text->document()->size().height() - m_text->document()->documentMargin() + textBottom();
+        return m_textTop + words()->document()->size().height() - words()->document()->documentMargin() + textBottom();
     }
 
     // --- Foto ---
@@ -1187,7 +1304,7 @@ public:
         }
         look.document = m_document;
         look.documentMissing = m_documentMissing;
-        if (m_text && !editing() && !m_text->document()->isEmpty()) {
+        if (words() && !editing() && !words()->document()->isEmpty()) {
             look.family = fontFamily();
             const auto layer = [&](const std::function<void(QPainter*)>& _draw) {
                 QImage image(NoteLook::pixelsOf(m_size, _scale), QImage::Format_ARGB32_Premultiplied);
@@ -1197,17 +1314,17 @@ public:
                 painter.scale(_scale, _scale);
                 painter.translate(-NoteLook::areaOf(m_size).topLeft());
                 painter.setClipRect(paper());
-                painter.translate(m_text->pos());
+                painter.translate(words()->pos());
                 _draw(&painter);
                 return image;
             };
             look.ink = layer([this](QPainter* _painter) {
                 QAbstractTextDocumentLayout::PaintContext context;
                 context.palette.setColor(QPalette::Text, kInk);
-                m_text->document()->documentLayout()->draw(_painter, context);
+                words()->document()->documentLayout()->draw(_painter, context);
             });
-            if (!m_text->issues().isEmpty()) {
-                look.waves = layer([this](QPainter* _painter) { m_text->paintIssues(_painter); });
+            if (!words()->issues().isEmpty()) {
+                look.waves = layer([this](QPainter* _painter) { words()->paintIssues(_painter); });
             }
         }
         return look;
@@ -1284,6 +1401,9 @@ public:
     /** Algo cambió en lo que se ve (color, texto, rayado, foto…): se vuelve a pintar. */
     void invalidate()
     {
+        if (m_quiet) {
+            return;
+        }
         ++m_version;
         update();
         if (scene() && !m_mirror) {
@@ -1310,11 +1430,24 @@ public:
     /** Pinta su imagen aquí mismo: solo lo que no puede esperar (lo que se edita, los mosaicos del mapa). */
     void renderCache(qreal _scale)
     {
+        const Birth one = birth(_scale);
+        born(finished(one.look, one.scale, one.halves), one.scale);
+    }
+    /** Lo que hace falta para pintar su imagen en cualquier hilo; al tenerla, `born`. */
+    struct Birth {
+        CorkNote* note = nullptr;
+        NoteLook look;
+        qreal scale = 1;
+        int halves = 0;
+    };
+    Birth birth(qreal _scale)
+    {
         askFor(_scale);
         const int halves = halvesFor(_scale);
         m_flight = 0; // la que viniera en camino ya es vieja
-        take(finished(lookAt(_scale * (1 << halves)), _scale, halves), _scale, contentKey());
+        return { this, lookAt(_scale * (1 << halves)), _scale, halves };
     }
+    void born(const QImage& _image, qreal _scale) { take(_image, _scale, contentKey()); }
     /** La pinta otro hilo; mientras llega se ve la que haya (`rendered`). */
     void renderAway(qreal _scale)
     {
@@ -1486,61 +1619,51 @@ public:
     }
     static constexpr qreal kFarPixels = 28;
     static constexpr qreal kSmallPixels = 130;
-    void paintFar(QPainter* _painter, qreal _deviceScale)
+    NoteFrame farFrame(qreal _deviceScale)
     {
-        const QRectF r = paper();
+        NoteFrame one;
+        one.kind = NoteFrame::Kind::Far;
+        one.paper = paper();
         if (isPin()) {
-            _painter->save();
-            _painter->setRenderHint(QPainter::Antialiasing, true);
-            drawPin(_painter, pinLocal(), pinColor(), m_item.pinStyle);
-            _painter->restore();
-            return;
+            one.pin = true;
+            one.pinAt = pinLocal();
+            one.pinStyle = m_item.pinStyle;
+            one.color = pinColor();
+            return one;
         }
-        _painter->save();
-        _painter->setPen(Qt::NoPen);
-        // La sombra: lo que oscurece la de cerca, para que no brinque al pasar de una a otra. Suavizada: a esta
-        // distancia mide menos de un píxel, y sin suavizar aparecía y desaparecía al hacer zoom (el autor, 22-dic).
-        _painter->setRenderHint(QPainter::Antialiasing, true);
-        const QColor shade(40, 24, 10, 70); // café como las demás
-        const qreal under = 1.0 / qMax<qreal>(0.01, _deviceScale); // un píxel por debajo del papel
-        const qreal down = m_item.kind == CorkBoard::Kind::PostIt ? 12.0 : 9.6, side = 4.8;
-        _painter->fillRect(QRectF(QPointF(r.left() + 2, r.bottom() - under), QPointF(r.right() + side, r.bottom() + down)), shade);
-        _painter->fillRect(QRectF(QPointF(r.right() - under, r.top() + 4), QPointF(r.right() + side, r.bottom() - under)), shade);
-        QColor color;
+        one.down = m_item.kind == CorkBoard::Kind::PostIt ? 12.0 : 9.6;
         switch (m_item.kind) {
         case CorkBoard::Kind::PostIt:
-            color = m_item.color.isValid() ? m_item.color : CorkBoard::postItColors().first().first;
+            one.color = m_item.color.isValid() ? m_item.color : CorkBoard::postItColors().first().first;
             break;
         case CorkBoard::Kind::Card:
-            color = m_item.color.isValid() ? m_item.color : CorkBoard::cardColors().first().first;
+            one.color = m_item.color.isValid() ? m_item.color : CorkBoard::cardColors().first().first;
             break;
         case CorkBoard::Kind::Page:
-            color = CorkDocuments::paper(m_item.file);
+            one.color = CorkDocuments::paper(m_item.file);
             break;
         case CorkBoard::Kind::Credential:
-            color = Credential::paper(m_item.layout);
+            one.color = Credential::paper(m_item.layout);
             break;
         default:
-            color = QColor("#F6F4EE");
+            one.color = QColor("#F6F4EE");
             break;
         }
-        _painter->fillRect(r, color); // con la orilla suavizada: en píxeles enteros tapaba parte de la sombra
-        _painter->setRenderHint(QPainter::Antialiasing, false);
         if (m_item.kind == CorkBoard::Kind::Photo) {
-            const QRectF inner = photoRect();
-            const int wanted = qMax(16, int(std::ceil(inner.width() * _deviceScale)));
+            one.inner = photoRect();
+            const int wanted = qMax(16, int(std::ceil(one.inner.width() * _deviceScale)));
             if (!noPhotoYet() && !m_photoMissing && m_photo.isNull()) {
                 m_page->requestPhoto(this, wanted);
             }
             if (!m_photo.isNull()) {
                 const QRectF crop = effectiveCrop();
                 const QSizeF image = m_photo.size();
-                _painter->drawImage(inner, m_photo,
-                                    QRectF(crop.left() * image.width(), crop.top() * image.height(),
-                                           crop.width() * image.width(), crop.height() * image.height()));
+                one.photo = m_photo;
+                one.source = QRectF(crop.left() * image.width(), crop.top() * image.height(), crop.width() * image.width(),
+                                    crop.height() * image.height());
             }
         }
-        _painter->restore();
+        return one;
     }
     /** Una foto que no se ve se queda en miniatura (al volver a verse, se pide la nítida). */
     void shrinkPhoto(int _width)
@@ -1580,6 +1703,24 @@ public:
             : m_item.kind == CorkBoard::Kind::Page || m_item.kind == CorkBoard::Kind::Credential ? m_documentMissing || !m_document.isNull()
                                                                                                   : true;
     }
+    /**
+     * Suelta su imagen, pero deja una chiquita: al volver a verse sale borrosa un momento, nunca en blanco, y no hay que
+     * pintarla en el hilo de la interfaz (mil papeles así ocupan unos 15 MB).
+     */
+    void shrinkCache()
+    {
+        constexpr int kLeft = 64;
+        if (m_cache.width() <= kLeft * 2 || m_sketched) {
+            return;
+        }
+        const QSize half = m_cache.size().scaled(kLeft, kLeft * 4, Qt::KeepAspectRatio);
+        const qreal ratio = qreal(half.width()) / m_cache.width();
+        m_cache = QPixmap::fromImage(m_cache.toImage().scaled(half * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                                         .scaled(half, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        m_cacheScale *= ratio;
+        m_fadeFrom = QPixmap();
+        m_flight = 0;
+    }
     void dropCache()
     {
         m_cache = QPixmap();
@@ -1597,38 +1738,23 @@ public:
      */
     void paintChosen(QPainter* _painter, qreal _lod) const
     {
-        if (isPin()) {
-            return; // su aro (ver `paint`)
+        if (!isPin()) { // el de una chincheta es un aro (ver `paint`)
+            paintOutline(_painter, paper(), _lod);
         }
-        const qreal gap = 1.5 * screenUnit(_lod);
-        _painter->save();
-        _painter->setRenderHint(QPainter::Antialiasing, false);
-        QColor line = kSelection;
-        line.setAlpha(190);
-        _painter->setPen(QPen(line, 0)); // cosmético: un píxel a cualquier zoom
-        _painter->setBrush(Qt::NoBrush);
-        _painter->drawRect(paper().adjusted(-gap, -gap, gap, gap));
-        _painter->restore();
     }
 
-    void paint(QPainter* _painter, const QStyleOptionGraphicsItem* _option, QWidget*) override
+    /**
+     * Qué se pinta de este papel a _deviceScale (píxeles por unidad), y de paso pide lo que le falte: su imagen a esa medida,
+     * su foto o su página.
+     */
+    NoteFrame frame(qreal deviceScale)
     {
-        const qreal lod = _option->levelOfDetailFromTransform(_painter->worldTransform());
-        const qreal ratio = _painter->device() ? _painter->device()->devicePixelRatioF() : 1.0;
-        const qreal deviceScale = lod * ratio;
-        if (m_mirror) {
-            if (m_cacheKey != contentKey() || !qFuzzyCompare(m_cacheScale, deviceScale)) {
-                renderCache(deviceScale);
-            }
-            BoardView::drawLook(_painter, cacheArea(), m_cache, m_cacheScale, deviceScale, ratio, true);
-            return;
-        }
         if (m_page->coveredByMap() && !isSelected() && !editing() && !m_cropping) {
             // Lo pinta el mapa. Cuenta como visto: su imagen se guarda para rehacer el mosaico
             // (si se soltaba, cada mosaico nuevo rehacía las imágenes de todos sus papeles).
             m_lastFrame = m_page->frame();
             m_seen->store(m_lastFrame, std::memory_order_relaxed);
-            return;
+            return {};
         }
         m_lastFrame = m_page->frame();
         m_seen->store(m_lastFrame, std::memory_order_relaxed);
@@ -1640,11 +1766,7 @@ public:
         m_far = m_size.width() * deviceScale < (m_far ? kFarPixels * 1.2 : kFarPixels);
         const bool alone = isSelected() && !m_page->manyChosen();
         if (m_far && !alone && !editing() && !m_cropping) {
-            paintFar(_painter, deviceScale);
-            if (isSelected() && !m_page->renderingMap()) {
-                paintChosen(_painter, lod);
-            }
-            return;
+            return farFrame(deviceScale);
         }
         // De lejos y en movimiento, la imagen es igual o más chica que la pantalla, nunca más grande: la sombra mide ahí
         // uno o dos píxeles y reducirla se los salta (parpadeaba; el autor, 22-dic); estirada solo se suaviza.
@@ -1670,17 +1792,16 @@ public:
             }
             const bool waits = m_sketched && !isComplete(); // su boceto es mejor que el papel en blanco
             const bool little = m_cache.isNull() && m_size.width() * m_size.height() * wanted * wanted < 200000;
-            if (!waits && (urgent || (little && m_page->renderBudgetLeft()))) {
+            if (!waits && (urgent || little) && m_page->gathering() && m_page->bear(this, wanted, urgent)) {
+                return {}; // nacen todos juntos, entre núcleos, antes de pintar este mismo cuadro
+            }
+            if (!waits && (urgent || (little && !m_page->gathering() && m_page->renderBudgetLeft()))) {
                 renderCache(wanted);
             } else {
                 m_wantedScale = wanted;
                 m_page->scheduleRender(this);
                 if (m_cache.isNull()) {
-                    paintFar(_painter, deviceScale);
-                    if (isSelected()) {
-                        paintChosen(_painter, lod);
-                    }
-                    return;
+                    return farFrame(deviceScale);
                 }
             }
         } else if (!qFuzzyCompare(m_cacheScale, wanted)
@@ -1694,39 +1815,71 @@ public:
             // de dos veces se salta píxeles (la sombra, que es angosta, parpadeaba; el autor, 22-dic).
             halveCache();
         }
+        NoteFrame one;
+        one.kind = NoteFrame::Kind::Look;
+        one.paper = paper();
+        one.look = m_cache.toImage(); // la misma, sin copiarla
+        one.scale = m_cacheScale;
         // Lo que de verdad abarca la imagen: mide píxeles enteros, un poco más que el papel. Estirada al área exacta, el
         // papel y su sombra se recorrían cada vez que se rehacía al hacer zoom (el autor, 22-dic).
-        const QRectF area(cacheArea().topLeft(), QSizeF(m_cache.size()) / m_cacheScale);
+        one.area = QRectF(cacheArea().topLeft(), QSizeF(m_cache.size()) / m_cacheScale);
         // A su medida, píxel a píxel. En movimiento se escala sin suavizar: la imagen difiere de la
         // pantalla en poco y no se nota, y suavizar miles de papeles por cuadro era lo que más
         // costaba (21-dic: con 400 fotos, el pellizco pasó de 18 a 8 cuadros tarde de 60).
         // La orilla con la sombra, siempre suavizada (es poca): sin suavizar perdía o repetía renglones y parpadeaba.
-        const bool still = m_page->viewSettledNow();
+        one.still = m_page->viewSettledNow();
         const bool fading = !m_fadeFrom.isNull() && !m_sketched && (m_fade.isValid() || m_cacheKey == contentKey()) && !m_page->renderingMap();
         if (fading && !m_fade.isValid()) {
             m_fade.start();
         }
         if (fading && m_fade.elapsed() < kFadeMs) {
-            // La anterior entera y la nueva encima, solo dentro de la tarjeta, que es opaca: así la mezcla es exacta y la
-            // sombra, que es la misma en las dos, no se suma.
-            const QRectF from(cacheArea().topLeft(), QSizeF(m_fadeFrom.size()) / m_fadeFromScale);
-            BoardView::drawLook(_painter, from, m_fadeFrom, m_fadeFromScale, deviceScale, ratio, still, paper());
-            _painter->save();
-            _painter->setClipPath(cardShape(), Qt::IntersectClip);
-            _painter->setOpacity(_painter->opacity() * m_fade.elapsed() / kFadeMs);
-            BoardView::drawLook(_painter, area, m_cache, m_cacheScale, deviceScale, ratio, still, paper());
-            _painter->restore();
-            QTimer::singleShot(12, m_page, [page = m_page, id = m_item.id] {
-                if (auto note = page->note(id)) {
-                    note->update();
-                }
-            });
-        } else {
-            if (fading) {
-                m_fadeFrom = QPixmap();
-                m_fade.invalidate();
+            one.from = m_fadeFrom.toImage();
+            one.fromScale = m_fadeFromScale;
+            one.fromArea = QRectF(cacheArea().topLeft(), QSizeF(m_fadeFrom.size()) / m_fadeFromScale);
+            one.mix = qreal(m_fade.elapsed()) / kFadeMs;
+            one.round = m_item.kind == CorkBoard::Kind::Credential ? paper().width() * Credential::kCorner : 0;
+            m_page->fadeOn(this);
+        } else if (fading) {
+            m_fadeFrom = QPixmap();
+            m_fade.invalidate();
+        }
+        return one;
+    }
+
+    /** ¿Se puede pintar junto con el corcho? Lo que se tiene en la mano, no: lleva cosas encima. */
+    bool isPlain() const
+    {
+        const bool chosen = isSelected() && (!m_page->manyChosen() || isPin() || m_page->pinFocus() == this);
+        return !m_mirror && !chosen && !editing() && !m_cropping && m_wet.isEmpty() && isVisible() && opacity() >= 1;
+    }
+    /** Su imagen se hizo en este cuadro, junto con otras (`CorkPage::bearAll`). */
+    bool isNewborn() const { return m_bornIn == m_page->frame(); }
+    void setBornIn(int _frame) { m_bornIn = _frame; }
+    /** En este cuadro ya se pintó con el corcho. */
+    void setPainted(int _frame) { m_paintedIn = _frame; }
+
+    void paint(QPainter* _painter, const QStyleOptionGraphicsItem* _option, QWidget*) override
+    {
+        if (m_page->papersArePainted() && m_paintedIn == m_page->frame() && !m_page->renderingMap() && !m_mirror) {
+            return;
+        }
+        const qreal lod = _option->levelOfDetailFromTransform(_painter->worldTransform());
+        const qreal ratio = _painter->device() ? _painter->device()->devicePixelRatioF() : 1.0;
+        const qreal deviceScale = lod * ratio;
+        if (m_mirror) {
+            if (m_cacheKey != contentKey() || !qFuzzyCompare(m_cacheScale, deviceScale)) {
+                renderCache(deviceScale);
             }
-            BoardView::drawLook(_painter, area, m_cache, m_cacheScale, deviceScale, ratio, still, paper());
+            BoardView::drawLook(_painter, cacheArea(), m_cache, m_cacheScale, deviceScale, ratio, true);
+            return;
+        }
+        const NoteFrame one = frame(deviceScale);
+        one.paint(_painter, deviceScale, ratio, 2);
+        if (one.kind != NoteFrame::Kind::Look) {
+            if (one.kind == NoteFrame::Kind::Far && isSelected() && !m_page->renderingMap()) {
+                paintChosen(_painter, lod);
+            }
+            return;
         }
 
         const QRectF r = paper();
@@ -1788,13 +1941,7 @@ public:
             }
         } else if (isSelected() && !editing()) { // al escribir, sin marco (el autor, 20-dic)
             paintChosen(_painter, lod);
-            _painter->setRenderHint(QPainter::Antialiasing);
-            // La esquina para cambiar el tamaño.
-            _painter->setPen(QPen(QColor(0, 0, 0, 90), 1.2));
-            for (int i = 1; i <= 3; ++i) {
-                const qreal d = i * 4.5;
-                _painter->drawLine(QPointF(r.right() - d, r.bottom() - 2), QPointF(r.right() - 2, r.bottom() - d));
-            }
+            paintGrip(_painter, r);
         }
     }
 
@@ -1858,7 +2005,7 @@ public:
         if (editing() && !m_item.link.isEmpty()) {
             return {}; // corrigiendo el nombre del video: un clic pone el cursor
         }
-        return m_text && !m_cropping ? Links::at(m_text->document(), m_text->mapFromParent(_local), m_item.link) : QString();
+        return words() && !m_cropping ? Links::at(words()->document(), words()->mapFromParent(_local), m_item.link) : QString();
     }
 
 protected:
@@ -1972,7 +2119,7 @@ protected:
             m_pressedLink = _event->modifiers() == Qt::NoModifier ? linkAt(_event->pos()) : QString();
             m_page->writeInDeck(this, _event->pos());
             m_mode = Mode::Select;
-            m_selectFrom = m_text->textCursor().position();
+            m_selectFrom = words()->textCursor().position();
             _event->accept();
             return;
         }
@@ -2066,12 +2213,12 @@ protected:
     {
         switch (m_mode) {
         case Mode::Select: {
-            const int position = m_text->document()->documentLayout()->hitTest(
-                m_text->mapFromParent(_event->pos()), Qt::FuzzyHit);
-            auto cursor = m_text->textCursor();
+            const int position = words()->document()->documentLayout()->hitTest(
+                words()->mapFromParent(_event->pos()), Qt::FuzzyHit);
+            auto cursor = words()->textCursor();
             cursor.setPosition(m_selectFrom);
             cursor.setPosition(qMax(0, position), QTextCursor::KeepAnchor);
-            m_text->setTextCursor(cursor);
+            words()->setTextCursor(cursor);
             return;
         }
         case Mode::Ink:
@@ -2170,13 +2317,13 @@ protected:
             prepareGeometryChange();
             const QSizeF before = m_size;
             m_size = size;
-            if (m_text && m_item.kind == CorkBoard::Kind::Photo) {
+            if (words() && m_item.kind == CorkBoard::Kind::Photo) {
                 layoutText();
                 if (!textFits() && size.width() < before.width()) {
                     m_size = before; // no se achica más que lo escrito
                     layoutText();
                 }
-            } else if (m_text) {
+            } else if (words()) {
                 // Lo escrito nunca se sale: el papel no se achica más que su texto.
                 layoutText();
                 const qreal needed = minimumTextHeight();
@@ -2213,7 +2360,7 @@ protected:
         switch (mode) {
         case Mode::Select:
             if (const QString link = std::exchange(m_pressedLink, {});
-                !link.isEmpty() && !m_text->textCursor().hasSelection() && linkAt(_event->pos()) == link) {
+                !link.isEmpty() && !words()->textCursor().hasSelection() && linkAt(_event->pos()) == link) {
                 Links::open(link);
             }
             return;
@@ -2287,7 +2434,7 @@ protected:
             return;
         }
         if (_event->button() == Qt::LeftButton && m_item.kind == CorkBoard::Kind::Photo && !m_cropping
-            && !(m_text && _event->pos().y() > frameRect().bottom() - kPhotoBorder)) {
+            && !(words() && _event->pos().y() > frameRect().bottom() - kPhotoBorder)) {
             if (!isSelected()) {
                 scene()->clearSelection();
                 setSelected(true);
@@ -2296,7 +2443,7 @@ protected:
             _event->accept();
             return;
         }
-        if (_event->button() == Qt::LeftButton && m_text) {
+        if (_event->button() == Qt::LeftButton && words()) {
             // Doble clic: a escribir, con el cursor donde se hizo clic (desde ahí se escribe o se
             // elige texto). Colores, rayado y chincheta están en la barra de arriba.
             if (!isSelected()) {
@@ -2306,7 +2453,7 @@ protected:
             startEditing(_event->pos());
             // Si se sigue arrastrando sin soltar, se elige texto (como en cualquier editor).
             m_mode = Mode::Select;
-            m_selectFrom = m_text->textCursor().position();
+            m_selectFrom = words()->textCursor().position();
         }
         _event->accept();
     }
@@ -2342,12 +2489,13 @@ protected:
 private:
     void makeText()
     {
+        m_unformed = false;
         m_text = new CorkNoteText(m_page, this);
-        m_text->setVisible(false); // se pinta dentro de la imagen del papel
+        words()->setVisible(false); // se pinta dentro de la imagen del papel
         setText(m_item.text, m_item.spans);
         // Lo que se escribe se guarda solo, aunque no se termine de escribir, y se vuelve a
         // acomodar (centrado o abajo, según la disposición).
-        QObject::connect(m_text->document(), &QTextDocument::contentsChanged, m_page, [this, page = m_page] {
+        QObject::connect(words()->document(), &QTextDocument::contentsChanged, m_page, [this, page = m_page] {
             if (!m_laying) {
                 placeText();
                 update();
@@ -2379,7 +2527,9 @@ private:
     CorkPage* m_page;
     CorkBoard::Item m_item;
     QSizeF m_size;
-    CorkNoteText* m_text = nullptr;
+    CorkNoteText* m_text = nullptr; //!< se pide con `words`: se forma al hacer falta
+    bool m_unformed = false; //!< tiene texto y todavía no se forma
+    bool m_quiet = false;
     QImage m_photo;
     QImage m_document; //!< la página del documento (hojas)
     bool m_documentMissing = false;
@@ -2403,6 +2553,8 @@ private:
     quint64 m_askedVersion = 0;
     QElapsedTimer m_asked; //!< cuándo se pidió lo que falta
     bool m_again = false; //!< al llegar esa, hace falta otra
+    int m_bornIn = -1;
+    int m_paintedIn = -1; //!< en qué cuadro se pintó con el corcho
     bool m_far = false; //!< se pintó lejano el último cuadro (para el margen)
     int m_photoStep = 0;
     // La imagen del papel (ver paint) y lo que dice qué tan vigente está.
@@ -2899,7 +3051,7 @@ protected:
         _painter->save();
         _painter->setRenderHint(QPainter::Antialiasing, false);
         _painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-        // Los hilos van directo sobre el corcho, detrás de todo papel: se pintan con él, entre núcleos. Uno por uno eran la
+        // Los hilos y los papeles van directo sobre el corcho: se pintan con él, entre núcleos. Uno por uno eran la
         // mitad de cada cuadro del pellizco (23-dic, el corcho de Faro: 25 hilos).
         const qreal ratio = viewport()->devicePixelRatioF();
         // Lejos, el mapa (un poco más cerca que su escala, para que al entrar no se vea borroso).
@@ -2908,24 +3060,78 @@ protected:
         // papeles en cada cuadro y se veía parpadear.
         const qreal scale = zoom() * ratio;
         m_page->setMapShowing(scale < CorkPage::kMapScale * (m_page->mapShowing() ? 1.35 : 1.15));
+        m_page->nextFrame();
         QVector<ThreadLook> threads;
+        QVector<NoteFrame> papers;
+        QVector<CorkNote*> taken;
         if (!m_page->mapShowing()) {
+            // Los papeles, de atrás hacia adelante hasta el primero que no se pueda pintar así (lo elegido, que va encima): lo
+            // que siga tiene que ir después de él, como siempre.
+            bool open = true;
+            const QTransform world = _painter->worldTransform();
+            const qreal deviceScale = QStyleOptionGraphicsItem::levelOfDetailFromTransform(world) * ratio;
+            open = world.type() <= QTransform::TxScale && !m_page->renderingMap() && !m_page->m_oneByOne;
+            m_page->setGathering(open);
             for (auto item : scene()->items(_rect, Qt::IntersectsItemBoundingRect, Qt::AscendingOrder)) {
-                if (item->type() != CorkThread::Type) {
-                    continue;
-                }
-                if (const auto thread = static_cast<CorkThread*>(item); thread->to() && thread->isVisible() && thread->opacity() >= 1) {
-                    threads.append(thread->look(ratio));
+                if (item->type() == CorkThread::Type) {
+                    if (const auto thread = static_cast<CorkThread*>(item); thread->to() && thread->isVisible() && thread->opacity() >= 1) {
+                        threads.append(thread->look(ratio));
+                    } else {
+                        open = open && (!thread->isVisible() || thread->opacity() <= 0); // el que se está tendiendo va en su lugar
+                    }
+                } else if (item->type() == CorkNote::Type && open) {
+                    auto note = static_cast<CorkNote*>(item);
+                    if (!note->isPlain()) {
+                        open = !note->isVisible() || note->opacity() <= 0;
+                        continue;
+                    }
+                    papers.append(note->frame(deviceScale));
+                    taken.append(note);
+                } else if (!item->parentItem()) {
+                    open = false;
                 }
             }
+            m_page->setGathering(false);
+            m_page->bearAll();
+            for (int i = 0; i < papers.size(); ++i) {
+                if (taken.at(i)->isNewborn()) {
+                    papers[i] = taken.at(i)->frame(deviceScale);
+                }
+                papers[i].pos = taken.at(i)->pos();
+                papers[i].bounds = taken.at(i)->sceneBoundingRect();
+                papers[i].chosen = taken.at(i)->isSelected();
+            }
         }
+        const QPainter::RenderHints hints = renderHints();
+        const auto over = [&](QPainter* _on, const QRectF& _seen) {
+            for (const auto& thread : threads) {
+                thread.paint(_on, _seen);
+            }
+            const QTransform world = _on->worldTransform();
+            const qreal deviceScale = QStyleOptionGraphicsItem::levelOfDetailFromTransform(world); // la franja ya viene en píxeles
+            for (const auto& paper : papers) {
+                if (paper.bounds.intersects(_seen)) {
+                    _on->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform, false);
+                    _on->setRenderHints(hints, true);
+                    _on->setWorldTransform(QTransform::fromTranslate(paper.pos.x(), paper.pos.y()) * world);
+                    paper.paint(_on, deviceScale, 1, 2 * ratio);
+                    if (paper.chosen && paper.kind != NoteFrame::Kind::Nothing) {
+                        paintOutline(_on, paper.paper, deviceScale / ratio);
+                        if (paper.kind == NoteFrame::Kind::Look) {
+                            paintGrip(_on, paper.paper);
+                        }
+                    }
+                }
+            }
+            _on->setWorldTransform(world);
+        };
         const bool painted = CorkTexture::instance().paint(_painter, _rect, zoom(), ratio, settled(), viewport(),
-                                                           threads.isEmpty() ? BoardTexture::Over() : [&threads](QPainter* _on, const QRectF& _seen) {
-                                                               for (const auto& thread : threads) {
-                                                                   thread.paint(_on, _seen);
-                                                               }
-                                                           });
-        m_page->nextFrame();
+                                                           threads.isEmpty() && papers.isEmpty() ? BoardTexture::Over() : BoardTexture::Over(over));
+        if (painted) {
+            for (auto note : std::as_const(taken)) {
+                note->setPainted(m_page->frame());
+            }
+        }
         if (m_page->mapShowing()) {
             m_page->paintMap(_painter, _rect, scale);
         }

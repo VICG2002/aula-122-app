@@ -65,6 +65,7 @@ class CorkPage : public QWidget
 
 public:
     explicit CorkPage(QWidget* _parent = nullptr);
+    void setOneByOne(bool _on) { m_oneByOne = _on; }
     ~CorkPage() override;
 
     /** Abre el corcho del proyecto (si ya estaba abierto, no hace nada). */
@@ -197,6 +198,8 @@ public:
     void highlight(CorkNote* _note, const QPointF& _from, const QPointF& _to);
     /** Fotos pedidas o leyéndose (para medir cuánto tardan en aparecer). */
     int photosPending() const { return int(m_photoRequests.size() + m_photoLoading.size()); }
+    /** Papeles que esperan su imagen exacta (para las pruebas). */
+    int papersPending() const;
     ComparePane* documentEditor() const;
     /** Deja de editar el documento (guarda). false si no se pudo guardar. */
     bool closeDocument();
@@ -445,6 +448,22 @@ private:
     /** En este cuadro los hilos ya se pintaron junto con el corcho (`CorkView::drawBackground`). */
     bool threadsArePainted() const { return m_threadsPainted; }
     void setThreadsPainted(bool _painted) { m_threadsPainted = _painted; }
+    /** Y los papeles también; cada uno recuerda si fue de esos (`CorkNote::setPainted`). */
+    bool papersArePainted() const { return m_threadsPainted; }
+    /** Este papel se está fundiendo: hace falta otro cuadro. Uno para todos, no un aviso por papel. */
+    void fadeOn(CorkNote* _note);
+    /**
+     * Los papeles que aún no tienen imagen nacen juntos: mientras se junta lo que lleva el cuadro, cada uno se apunta, y `bearAll`
+     * los pinta en todos los núcleos. Uno por uno, abrir un corcho de cientos detenía la ventana un décimo de segundo.
+     */
+    bool gathering() const { return m_gathering; }
+    /** Para comprobar que repartir no cambia lo que se ve: cada papel por su cuenta, como los pinta Qt. */
+    bool m_oneByOne = false;
+    void setGathering(bool _on) { m_gathering = _on; }
+    /** false si ya no caben más en este cuadro (con _urgent siempre caben). */
+    bool bear(CorkNote* _note, qreal _scale, bool _urgent);
+    void bearAll();
+    void rememberNote(CorkNote* _note);
     /** Hay muchos papeles elegidos: se marcan con su línea, sin levantarse (`CorkNote::isLifted`). */
     bool manyChosen() const { return m_chosen > 12; }
     int m_chosen = 0;
@@ -573,6 +592,11 @@ private:
     QSet<QPoint> m_mapDirty;
     bool m_mapShowing = false;
     bool m_threadsPainted = false;
+    QSet<CorkNote*> m_fading;
+    bool m_gathering = false;
+    struct Births; //!< los que van a nacer en este cuadro
+    std::unique_ptr<Births> m_births;
+    QHash<QString, CorkNote*> m_byId; //!< para no recorrer el corcho entero buscando uno
     bool m_renderingMap = false; //!< lo que ya está en la cola (buscar en la lista, con miles, trababa)
     std::unique_ptr<CorkDocuments> m_documents;
     QHash<CorkNote*, int> m_pageRequests;

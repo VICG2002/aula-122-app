@@ -56,7 +56,10 @@ void Parallel::rows(int _count, int _least, const std::function<void(int, int)>&
     auto job = std::make_shared<Job>();
     job->work = _work;
     job->count = _count;
-    job->size = std::max(_least, (_count + helpers * 2) / (helpers * 2 + 1)); // más tramos que hilos: se emparejan
+    // Muchos más tramos que hilos: unos núcleos son lentos y otros están ocupados, y quien llama espera al último tramo. Con
+    // dos por hilo, esa espera era un tercio de cada cuadro del corcho (23-dic).
+    const int parts = helpers * 5 + 1;
+    job->size = std::max(_least, (_count + parts - 1) / parts);
     job->parts = (_count + job->size - 1) / job->size;
     for (int i = 0; i < helpers; ++i) {
         pool()->start([job] { job->help(); });

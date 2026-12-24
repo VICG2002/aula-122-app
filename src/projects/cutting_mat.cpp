@@ -4,6 +4,7 @@
 #include "theme/parallel.h"
 #include "theme/scratch.h"
 #include "theme/textures.h"
+#include "theme/turns.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -142,29 +143,33 @@ QImage makeLayer(const QImage& _photo, Use _use, qreal _strength, const QSize& _
     const QImage gray = _photo.convertToFormat(QImage::Format_Grayscale8)
                             .scaled(_size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     QImage image(_size, QImage::Format_ARGB32_Premultiplied);
-    for (int y = 0; y < _size.height(); ++y) {
-        const uchar* in = gray.constScanLine(y);
-        auto out = reinterpret_cast<QRgb*>(image.scanLine(y));
-        for (int x = 0; x < _size.width(); ++x) {
-            const int v = in[x];
-            switch (_use) {
-            case Use::Relief: {
-                const int alpha = std::min(255, int(std::abs(v - 128) * 2 * _strength));
-                const int c = v > 128 ? 255 : 0;
-                out[x] = qPremultiply(qRgba(c, c, c, alpha));
-                break;
-            }
-            case Use::Light:
-                out[x] = qPremultiply(qRgba(255, 255, 255, std::min(255, int(v * _strength))));
-                break;
-            case Use::Mask: {
-                const int alpha = std::clamp(int(255 - (255 - v) * _strength), 0, 255);
-                out[x] = qRgba(alpha, alpha, alpha, alpha);
-                break;
-            }
+    uchar* const bits = image.bits();
+    const qsizetype stride = image.bytesPerLine();
+    Parallel::rows(_size.height(), 64, [&](int _first, int _last) {
+        for (int y = _first; y < _last; ++y) {
+            const uchar* in = gray.constScanLine(y);
+            auto out = reinterpret_cast<QRgb*>(bits + y * stride);
+            for (int x = 0; x < _size.width(); ++x) {
+                const int v = in[x];
+                switch (_use) {
+                case Use::Relief: {
+                    const int alpha = std::min(255, int(std::abs(v - 128) * 2 * _strength));
+                    const int c = v > 128 ? 255 : 0;
+                    out[x] = qPremultiply(qRgba(c, c, c, alpha));
+                    break;
+                }
+                case Use::Light:
+                    out[x] = qPremultiply(qRgba(255, 255, 255, std::min(255, int(v * _strength))));
+                    break;
+                case Use::Mask: {
+                    const int alpha = std::clamp(int(255 - (255 - v) * _strength), 0, 255);
+                    out[x] = qRgba(alpha, alpha, alpha, alpha);
+                    break;
+                }
+                }
             }
         }
-    }
+    });
     return image;
 }
 
@@ -265,31 +270,55 @@ QImage scattered(const QImage& _layer, const QSize& _canvas, quint32 _seed)
     std::iota(order.begin(), order.end(), 0);
     std::shuffle(order.begin(), order.end(), random);
     const int w = _canvas.width(), h = _canvas.height();
+    // Primero dónde va cada parche (el azar, en su orden de siempre) y luego se pintan por franjas, entre los núcleos: en cada renglón
+    // caen los mismos parches y en el mismo orden, así que no cambia ni un punto.
+    struct Patch {
+        int left, top, ox, oy;
+        bool turned, mirrorX, mirrorY;
+    };
+    QVector<Patch> patches;
+    patches.reserve(order.size());
     for (const int cell : std::as_const(order)) {
         const qreal jx = random.generateDouble() - 0.5, jy = random.generateDouble() - 0.5;
-        const int left = int(((cell % columns) + 0.6 * jx) * w / columns) + w;
-        const int top = int(((cell / columns) + 0.6 * jy) * h / rows) + h;
-        const QImage& from = random.bounded(2) ? flipped : _layer;
-        const int fw = from.width(), fh = from.height();
-        const int ox = int(random.generateDouble() * fw), oy = int(random.generateDouble() * fh);
-        const bool mirrorX = random.bounded(2), mirrorY = random.bounded(2);
-        for (int y = 0; y < side; ++y) {
-            const int sy = (oy + (mirrorY ? side - 1 - y : y)) % fh;
-            const auto in = reinterpret_cast<const QRgb*>(from.constScanLine(sy));
-            auto line = reinterpret_cast<QRgb*>(out.scanLine((top + y) % h));
-            for (int x = 0; x < side; ++x) {
-                const uint k = uint(mask[y * side + x]);
-                if (k == 0) {
+        Patch one;
+        one.left = int(((cell % columns) + 0.6 * jx) * w / columns) + w;
+        one.top = int(((cell / columns) + 0.6 * jy) * h / rows) + h;
+        one.turned = random.bounded(2);
+        const QImage& from = one.turned ? flipped : _layer;
+        one.ox = int(random.generateDouble() * from.width());
+        one.oy = int(random.generateDouble() * from.height());
+        one.mirrorX = random.bounded(2);
+        one.mirrorY = random.bounded(2);
+        patches.append(one);
+    }
+    uchar* const bits = out.bits();
+    const qsizetype stride = out.bytesPerLine();
+    Parallel::rows(h, 48, [&](int _first, int _last) {
+        for (const Patch& one : std::as_const(patches)) {
+            const QImage& from = one.turned ? flipped : _layer;
+            const int fw = from.width(), fh = from.height();
+            for (int y = 0; y < side; ++y) {
+                const int row = (one.top + y) % h;
+                if (row < _first || row >= _last) {
                     continue;
                 }
-                const QRgb a = in[(ox + (mirrorX ? side - 1 - x : x)) % fw];
-                QRgb& b = line[(left + x) % w];
-                const uint low = (((a & 0xff00ff) * k + (b & 0xff00ff) * (256 - k)) >> 8) & 0xff00ff;
-                const uint high = (((a >> 8) & 0xff00ff) * k + ((b >> 8) & 0xff00ff) * (256 - k)) & 0xff00ff00;
-                b = low | high;
+                const int sy = (one.oy + (one.mirrorY ? side - 1 - y : y)) % fh;
+                const auto in = reinterpret_cast<const QRgb*>(from.constScanLine(sy));
+                auto line = reinterpret_cast<QRgb*>(bits + row * stride);
+                for (int x = 0; x < side; ++x) {
+                    const uint k = uint(mask[y * side + x]);
+                    if (k == 0) {
+                        continue;
+                    }
+                    const QRgb a = in[(one.ox + (one.mirrorX ? side - 1 - x : x)) % fw];
+                    QRgb& b = line[(one.left + x) % w];
+                    const uint low = (((a & 0xff00ff) * k + (b & 0xff00ff) * (256 - k)) >> 8) & 0xff00ff;
+                    const uint high = (((a >> 8) & 0xff00ff) * k + ((b >> 8) & 0xff00ff) * (256 - k)) & 0xff00ff00;
+                    b = low | high;
+                }
             }
         }
-    }
+    });
     return out;
 }
 
@@ -442,22 +471,44 @@ QImage bakedImage(bool _green, bool _inked, int _px, int _halvings = 0)
                              .arg(folder, _green ? "verde" : "azul", _inked ? "tinta" : "vinil")
                              .arg(_px)
                              .arg(QString::fromLatin1(stamp.result().toHex().left(10)));
+    // Reducida, de su propio archivo: abrir la grande y pedirla chica cuesta casi lo mismo que entera (hay que descomprimirla toda).
+    const QString small = file.chopped(4) + QStringLiteral("-r%1.jpg").arg(_halvings);
+    const auto keep = [folder](const QImage& _image, const QString& _file, int _quality) {
+        if (QDir().mkpath(folder)) {
+            QSaveFile out(_file);
+            if (out.open(QIODevice::WriteOnly) && _image.save(&out, "JPG", _quality)) {
+                out.commit();
+            }
+        }
+    };
+    // Guardar va aparte y sin prisa: la mesa no espera a que se comprima.
+    const auto keepLater = [keep](const QImage& _image, const QString& _file, int _quality) {
+        Turns::line(Turns::Turn::Quiet).start([=] { keep(_image, _file, _quality); });
+    };
+    if (_halvings > 0) {
+        if (const QImage image(small); image.size() == wanted) {
+            return image;
+        }
+    }
     if (QImageReader reader(file); reader.size() == full) {
         if (_halvings > 0) {
-            reader.setScaledSize(wanted); // un JPG se abre ya reducido: menos memoria y menos tiempo
+            reader.setScaledSize(wanted);
         }
         if (const QImage image = reader.read(); image.size() == wanted) {
+            if (_halvings > 0) {
+                keepLater(image, small, 95);
+            }
             return image;
         }
     }
     const QImage image = bake(_green, _inked, _px);
-    if (QDir().mkpath(folder)) {
-        QSaveFile out(file);
-        if (out.open(QIODevice::WriteOnly) && image.save(&out, "JPG", 93)) {
-            out.commit();
-        }
+    keepLater(image, file, 93);
+    if (_halvings == 0) {
+        return image;
     }
-    return _halvings > 0 ? image.scaled(wanted, Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : image;
+    const QImage reduced = image.scaled(wanted, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    keepLater(reduced, small, 95);
+    return reduced;
 }
 
 /** El contorno de un número de la regla, en cm, con la línea de base en 0 (y su ancho). */

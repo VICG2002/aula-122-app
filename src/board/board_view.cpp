@@ -162,8 +162,25 @@ qreal BoardView::renderScale(qreal _deviceScale) const
     return std::exp2(step / 2.0);
 }
 
+namespace {
+/**
+ * Al píxel entero, siempre hacia el mismo lado: un papel se pinta por franjas y en cada una su lugar se cuenta desde otro renglón.
+ * std::round, a medio píxel justo, sube los positivos y baja los negativos: la misma hoja quedaba corrida un punto entre franjas.
+ */
+qreal whole(qreal _v)
+{
+    return std::floor(_v + 0.5 + 1.0 / 1024);
+}
+} // namespace
+
 void BoardView::drawLook(QPainter* _painter, const QRectF& _area, const QPixmap& _look,
                          qreal _lookScale, qreal _deviceScale, qreal _ratio, bool _smooth, const QRectF& _body)
+{
+    drawLook(_painter, _area, _look.toImage(), _lookScale, _deviceScale, _ratio, _smooth, _body); // la misma imagen, sin copiarla
+}
+
+void BoardView::drawLook(QPainter* _painter, const QRectF& _area, const QImage& _look, qreal _lookScale, qreal _deviceScale,
+                         qreal _ratio, bool _smooth, const QRectF& _body, qreal _edge)
 {
     const QTransform world = _painter->worldTransform();
     const QRectF source(QPointF(), QSizeF(_look.size()));
@@ -175,8 +192,8 @@ void BoardView::drawLook(QPainter* _painter, const QRectF& _area, const QPixmap&
         const QPointF at = world.map(_area.topLeft());
         // Sin copiar la imagen (copiarla en cada cuadro costaba): el destino mide sus píxeles
         // entre la densidad de la pantalla.
-        const QPointF snapped(std::round(at.x() * _ratio) / _ratio, std::round(at.y() * _ratio) / _ratio);
-        _painter->drawPixmap(QRectF(snapped, QSizeF(_look.size()) / _ratio), _look, source);
+        const QPointF snapped(whole(at.x() * _ratio) / _ratio, whole(at.y() * _ratio) / _ratio);
+        _painter->drawImage(QRectF(snapped, QSizeF(_look.size()) / _ratio), _look, source);
         _painter->restore();
         return;
     }
@@ -184,16 +201,16 @@ void BoardView::drawLook(QPainter* _painter, const QRectF& _area, const QPixmap&
     const bool close = !_body.isEmpty() && world.mapRect(_body).width() * _ratio > 420;
     if (_smooth || close || _body.isEmpty() || world.type() > QTransform::TxScale) {
         _painter->setRenderHint(QPainter::SmoothPixmapTransform, _smooth);
-        _painter->drawPixmap(_area, _look, source);
+        _painter->drawImage(_area, _look, source);
         return;
     }
     // Cinco pedazos en píxeles enteros (así no se notan las uniones): el papel, rápido; su sombra y su orilla (dos
     // píxeles hacia adentro), suavizadas. La orilla en píxeles enteros tapaba y destapaba la sombra al hacer zoom.
-    const auto snap = [_ratio](qreal _v) { return std::round(_v * _ratio) / _ratio; };
-    const QRectF all = world.mapRect(_area), in = world.mapRect(_body).adjusted(2, 2, -2, -2);
+    const auto snap = [_ratio](qreal _v) { return whole(_v * _ratio) / _ratio; };
+    const QRectF all = world.mapRect(_area), in = world.mapRect(_body).adjusted(_edge, _edge, -_edge, -_edge);
     if (in.width() < 1 || in.height() < 1) {
         _painter->setRenderHint(QPainter::SmoothPixmapTransform);
-        _painter->drawPixmap(_area, _look, source);
+        _painter->drawImage(_area, _look, source);
         return;
     }
     const QRectF out(QPointF(snap(all.left()), snap(all.top())), QPointF(snap(all.right()), snap(all.bottom())));
@@ -203,7 +220,7 @@ void BoardView::drawLook(QPainter* _painter, const QRectF& _area, const QPixmap&
         const QRectF to(QPointF(_left, _top), QPointF(_right, _bottom));
         if (to.width() > 0 && to.height() > 0) {
             _painter->setRenderHint(QPainter::SmoothPixmapTransform, _soft);
-            _painter->drawPixmap(to, _look, QRectF((_left - all.left()) * kx, (_top - all.top()) * ky, to.width() * kx, to.height() * ky) & source);
+            _painter->drawImage(to, _look, QRectF((_left - all.left()) * kx, (_top - all.top()) * ky, to.width() * kx, to.height() * ky) & source);
         }
     };
     _painter->save();
