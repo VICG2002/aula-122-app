@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Aula122 VERSION 0.67.0 LANGUAGES CXX OBJCXX)
+project(Aula122 VERSION 0.68.0 LANGUAGES CXX OBJCXX)
 
 # Sin tipo, optimizado (con símbolos para perfilar): lo que se mide en las pruebas tiene que ser lo que usa el autor. Sin esto
 # se compilaba sin optimizar y las pantallas parecían tardar el doble (22-dic).
@@ -82,6 +82,8 @@ add_library(aula_ui STATIC
     src/app/project_flight.cpp
     src/app/hitches.h src/app/fault_report.h
     src/app/fault_report.cpp
+    src/app/fault_sender.h
+    src/app/fault_sender.cpp
     src/app/updates.h
     src/app/updates.cpp
     src/app/window_drag.h

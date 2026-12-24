@@ -1,12 +1,14 @@
 #pragma once
 
+#include <QDateTime>
 #include <QImage>
 #include <QString>
 
 class QWidget;
 
 /**
- * Los fallos, para poder entenderlos también en otra computadora (el autor, 22-dic). Nada se manda solo: el reporte es un
+ * Los fallos, para poder entenderlos también en otra computadora (el autor, 22-dic). Este reporte no se manda solo (lo que sí, con permiso, en
+ * `fault_sender`): es un
  * .zip en el Escritorio que la persona ve y envía si quiere. Lleva la bitácora, los informes de cierre que hace macOS y
  * qué Mac es; nunca los textos de los proyectos.
  */
@@ -18,6 +20,12 @@ void ended();
 
 /** ¿La vez pasada se cerró de golpe? (hay un informe de macOS de entonces). Tarda en aparecer: preguntar unos segundos después. */
 bool crashedLastTime();
+
+/** Cuándo se abrió la vez que no terminó bien (nulo: terminó bien). */
+QDateTime unfinishedSince();
+/** Los informes de cierre posteriores a _since, del más nuevo al más viejo. */
+QStringList crashesSince(const QDateTime& _since);
+int memoryGigabytes();
 
 /** Arma el .zip en _folder. Devuelve su ruta, o vacío con el motivo en _error. */
 QString make(const QString& _folder, const QString& _note, const QImage& _window, QString* _error);

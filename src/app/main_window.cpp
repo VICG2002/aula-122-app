@@ -13,6 +13,7 @@
 #include <QActionGroup>
 
 #include "app/fault_report.h"
+#include "app/fault_sender.h"
 #include "app/updates.h"
 #include "app/preferences.h"
 #include "app/settings_dialog.h"
@@ -806,13 +807,47 @@ void MainWindow::showUpdate(const Updates::Release& _release)
     }
     closeCreate();
     closeSettings();
-    m_update = new UpdateNotice(this, _release);
-    connect(m_update, &UpdateNotice::left, this, &MainWindow::closeUpdate);
-    if (settingsInEditor()) {
-        m_editor->showPage(m_update, tr("Versión nueva"));
+    auto notice = new UpdateNotice(this, _release);
+    connect(notice, &UpdateNotice::left, this, &MainWindow::closeUpdate);
+    showNotice(notice, tr("Versión nueva"));
+}
+
+void MainWindow::askAboutFaults(const QString& _what)
+{
+    if (m_update) {
         return;
     }
-    m_sheet->present(m_update, tr("Versión nueva"), settingsButtonRect(m_projects), m_sheet->lookBehind());
+    auto question = new FaultQuestion(this, _what);
+    connect(question, &FaultQuestion::left, this, &MainWindow::closeUpdate);
+    // Cerrarla sin contestar no es un sí ni un no: se vuelve a preguntar si hay otro cierre, no en cada arranque.
+    connect(question, &QObject::destroyed, qApp, [] {
+        if (FaultSender::answer() == FaultSender::Answer::NotAsked) {
+            FaultSender::collect();
+        }
+    });
+    showNotice(question, tr("Fallos"));
+}
+
+void MainWindow::watchFaults()
+{
+    const bool crashed = FaultReport::crashedLastTime();
+    if (crashed) {
+        qWarning("La vez pasada Aula se cerró de golpe: hay un informe de macOS");
+    }
+    const bool handled = FaultSender::watch(this, updatesHost().isFree, [this](const QString& _what) { askAboutFaults(_what); });
+    if (crashed && !handled) {
+        Motion::toast(this, tr("La vez pasada Aula se cerró de golpe. En Ayuda › Reportar un fallo se guarda qué pasó."), true);
+    }
+}
+
+void MainWindow::showNotice(QWidget* _notice, const QString& _title)
+{
+    m_update = _notice;
+    if (settingsInEditor()) {
+        m_editor->showPage(m_update, _title);
+        return;
+    }
+    m_sheet->present(m_update, _title, settingsButtonRect(m_projects), m_sheet->lookBehind());
 }
 
 void MainWindow::closeUpdate()
@@ -888,7 +923,7 @@ QString MainWindow::settingsKey() const
     for (const QString& key : settings.allKeys()) {
         static const auto apart = { "proyectos/carpetas/", "proyectos/colores/", "proyectos/recientes", "corcho/", "ventana/",
                                     "ultimo-documento/", "lugar-en-documento/", "panel-plegado/", "actualizaciones/revisado",
-                                    "actualizaciones/saltada" };
+                                    "actualizaciones/saltada", "fallos/visto" };
         if (std::any_of(apart.begin(), apart.end(), [&key](const char* _one) { return key.startsWith(QLatin1String(_one)); })) {
             continue;
         }

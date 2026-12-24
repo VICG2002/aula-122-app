@@ -4,6 +4,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QTreeWidget>
 #include "app/fault_report.h"
+#include "app/fault_sender.h"
 #include "app/updates.h"
 #include "storage/web.h"
 #include "storage/autosaves.h"
@@ -279,6 +280,178 @@ private slots:
         QVERIFY(FaultReport::make(logs + "/aula.log", {}, {}, &error).isEmpty());
         QVERIFY(!error.isEmpty());
         FaultReport::ended();
+    }
+
+    /**
+     * Los cierres se mandan solos solo con permiso, y lo que sale es una lista cerrada: el informe de mentiras lleva
+     * nombres, rutas e identificadores en todos los lugares donde macOS los pone, y ninguno puede aparecer.
+     */
+    void faultsTravelOnlyWithPermission()
+    {
+        QTemporaryDir root;
+        const QString crashes = root.filePath("cierres"), queue = root.filePath("fila"), marker = root.filePath("abierta");
+        QVERIFY(QDir().mkpath(crashes) && QDir().mkpath(root.filePath("logs")));
+        const auto restore = qScopeGuard([] {
+            FaultReport::ended();
+            FaultReport::setFolders({}, {}, {});
+            FaultSender::setFolder({});
+            FaultSender::setAddress({});
+            Web::pretendToReceive({});
+            QSettings().remove("fallos");
+        });
+        QSettings().remove("fallos");
+        QVERIFY(FaultSender::address().isEmpty() && !FaultSender::published().isEmpty()); // en pruebas, nunca la de verdad
+        FaultReport::setFolders(root.filePath("logs"), crashes, marker);
+        FaultSender::setFolder(queue);
+        QFile sample(QFINDTESTDATA("datos/cierre.ips"));
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        const QByteArray ips = sample.readAll();
+        const QByteArray report = FaultSender::distill(ips);
+        QVERIFY(!report.isEmpty() && !report.toUpper().contains("SECRETO"));
+        for (const char* piece : { "PageEditor::saveNow()", "QTimer::stop()", "QtCore", "0.39.0", "macOS 27.0.1", "Mac15,6", "EXC_BAD_ACCESS", "2026-12-22", "326" }) {
+            QVERIFY2(report.contains(piece), piece);
+        }
+        QVERIFY(!report.contains("11:06") && !FaultSender::readable(report).toUpper().contains("SECRETO"));
+        for (const QByteArray& bad : { QByteArray(), QByteArray("{}"), QByteArray("{}\n{}"), QByteArray("\n\n"), ips.left(700),
+                                       QByteArray(ips).replace("app.diez50.aula", "otra.app"), QByteArray(ips).replace("\"faultingThread\":0", "\"faultingThread\":9") }) {
+            QVERIFY(FaultSender::distill(bad).isEmpty());
+        }
+
+        int n = 0;
+        const auto crash = [&] {
+            QTest::qWait(20);
+            QFile file(crashes + QString("/Aula122-%1.ips").arg(++n));
+            return file.open(QIODevice::WriteOnly) && file.write(ips) > 0;
+        };
+        QMutex lock;
+        QList<QByteArray> arrived;
+        bool online = false;
+        Web::pretendToReceive([&](const QString& _url, const QByteArray& _json) {
+            QMutexLocker held(&lock);
+            if (_url == "https://recibe.test/fallos" && online) {
+                arrived << _json;
+                return QByteArray("recibido\n");
+            }
+            return QByteArray("<html>error</html>");
+        });
+        const auto count = [&] { QMutexLocker held(&lock); return arrived.size(); };
+        {
+            QFile file(marker); // la vez pasada no terminó
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write("99999999") > 0);
+        }
+        FaultReport::started();
+        QVERIFY(crash());
+
+        MainWindow window;
+        window.resize(1280, 860);
+        window.show();
+        const auto question = [&window] { return window.findChild<QWidget*>("preguntaFallos"); };
+        const auto button = [question](const char* _name) { return question()->findChild<QPushButton*>(_name); };
+        // Sin dirección no existe: ni pregunta ni ajuste.
+        window.watchFaults();
+        QTest::qWait(5500);
+        QVERIFY(!question() && FaultSender::answer() == FaultSender::Answer::NotAsked);
+        FaultSender::setAddress("https://recibe.test/fallos");
+        window.watchFaults();
+        QTRY_VERIFY_WITH_TIMEOUT(question(), 8000);
+        QCOMPARE(count(), 0);
+        for (const QSize size : { QSize(1280, 860), QSize(720, 640) }) {
+            window.resize(size);
+            QTest::qWait(700);
+            if (const QString picture = qEnvironmentVariable("AULA_CAPTURA_FALLOS"); !picture.isEmpty()) {
+                window.grab().save(QString("%1-%2.png").arg(picture).arg(size.width()));
+            }
+            for (const char* name : { "titulo", "cuerpo", "queSeManda", "pista", "contorno", "lleno" }) {
+                auto piece = question()->findChild<QWidget*>(name);
+                QVERIFY2(piece && piece->isVisible() && question()->rect().contains(QRect(piece->mapTo(question(), QPoint()), piece->size())), name);
+                QVERIFY2(piece->height() >= piece->minimumSizeHint().height(), name);
+            }
+        }
+        QVERIFY(question()->findChild<QPlainTextEdit*>("queSeManda")->toPlainText().contains("PageEditor::saveNow()"));
+        // Cerrarla no es contestar: ni se manda ni se insiste con el mismo cierre.
+        QTest::keyClick(&window, Qt::Key_Escape);
+        QTRY_VERIFY(!question());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(FaultSender::answer(), FaultSender::Answer::NotAsked);
+        QVERIFY(FaultSender::fresh().isEmpty() && FaultSender::waiting() == 0);
+        // Otro cierre: sí. Sin internet espera, y sale una sola vez cuando se puede.
+        QVERIFY(crash());
+        window.watchFaults();
+        QTRY_VERIFY_WITH_TIMEOUT(question(), 8000);
+        QTest::qWait(700);
+        button("lleno")->click();
+        QTRY_VERIFY(!question());
+        QCOMPARE(FaultSender::waiting(), 1);
+        QTest::qWait(300);
+        QCOMPARE(FaultSender::waiting(), 1);
+        { QMutexLocker held(&lock); online = true; }
+        FaultSender::send();
+        FaultSender::send();
+        QTRY_COMPARE(FaultSender::waiting(), 0);
+        QTest::qWait(200);
+        QCOMPARE(count(), 1);
+        QVERIFY(!arrived.first().toUpper().contains("SECRETO"));
+        // Ya con permiso, el siguiente va solo y sin preguntar.
+        QVERIFY(crash());
+        window.watchFaults();
+        QTRY_COMPARE(count(), 2);
+        QVERIFY(!question());
+        // Decir que no tira lo que esperaba; decir después que sí en Ajustes no manda lo de antes.
+        { QMutexLocker held(&lock); online = false; }
+        QVERIFY(crash());
+        FaultSender::collect();
+        QCOMPARE(FaultSender::waiting(), 1);
+        FaultSender::setAnswer(false, false);
+        QCOMPARE(FaultSender::waiting(), 0);
+        QVERIFY(crash());
+        FaultSender::setAnswer(true, false);
+        FaultSender::collect();
+        QCOMPARE(FaultSender::waiting(), 0);
+        // El ajuste: solo existe si hay a dónde mandarlos, y es el mismo sí o no.
+        const auto setting = [&window] { return window.findChild<QCheckBox*>("mandarFallos"); };
+        window.showSettings();
+        QVERIFY(setting() && setting()->isChecked());
+        setting()->click();
+        QCOMPARE(FaultSender::answer(), FaultSender::Answer::No);
+        window.closeSettings();
+        QTRY_VERIFY(!setting());
+        FaultSender::setAddress({});
+        window.showSettings();
+        QVERIFY(!setting());
+        window.closeSettings();
+    }
+
+    /** Un envío de verdad a la hoja del autor, por el camino de la app: AULA_MANDAR_FALLO=1. Llega como «Aula 0.0.0». */
+    void aTestFaultReachesTheSheet()
+    {
+        if (!qEnvironmentVariableIsSet("AULA_MANDAR_FALLO")) {
+            QSKIP("Escribe en la hoja de verdad: AULA_MANDAR_FALLO=1");
+        }
+        QFile sample(QFINDTESTDATA("datos/cierre.ips"));
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        const QByteArray report = FaultSender::distill(sample.readAll().replace("0.39.0", "0.0.0"));
+        QVERIFY(report.contains("0.0.0"));
+        QCOMPARE(Web::post(FaultSender::published(), "{}").trimmed(), QByteArray("no se entiende"));
+        QCOMPARE(Web::post(FaultSender::published(), report).trimmed(), QByteArray("recibido"));
+        QCOMPARE(Web::post(FaultSender::published(), report).trimmed(), QByteArray("recibido")); // repetido: no debe salir dos veces
+    }
+
+    /** Con informes de verdad: AULA_CIERRES=<carpeta con .ips> enseña lo que se mandaría de cada uno, sin mandarlo. */
+    void whatARealCrashWouldSend()
+    {
+        const QString folder = qEnvironmentVariable("AULA_CIERRES");
+        if (folder.isEmpty()) {
+            QSKIP("AULA_CIERRES=<carpeta>");
+        }
+        const auto files = QDir(folder).entryInfoList({ "Aula122*.ips" }, QDir::Files);
+        QVERIFY(!files.isEmpty());
+        for (const QFileInfo& info : files) {
+            QFile file(info.filePath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray report = FaultSender::distill(file.readAll());
+            qInfo().noquote() << info.fileName() << report.size() << "bytes\n" + FaultSender::readable(report);
+            QVERIFY(!report.isEmpty() && !report.contains(QDir::home().dirName().toUtf8()) && !report.contains("/Users"));
+        }
     }
 
     /** El aviso de versión nueva: solo habla si hay algo nuevo que ofrecer, y nunca abre un enlace de otro lado. */

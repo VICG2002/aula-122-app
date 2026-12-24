@@ -59,10 +59,7 @@ QString machine()
     char model[128] = {};
     size_t size = sizeof(model) - 1;
     sysctlbyname("hw.model", model, &size, nullptr, 0);
-    qint64 memory = 0;
-    size = sizeof(memory);
-    sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
-    return QString("%1, %2 GB de memoria, %3").arg(QString::fromLatin1(model)).arg(memory >> 30).arg(QSysInfo::currentCpuArchitecture());
+    return QString("%1, %2 GB de memoria, %3").arg(QString::fromLatin1(model)).arg(memoryGigabytes()).arg(QSysInfo::currentCpuArchitecture());
 }
 
 /** Copia un texto sin el nombre de la cuenta: la carpeta personal queda como «~». */
@@ -121,6 +118,31 @@ void ended()
 bool crashedLastTime()
 {
     return s_unfinished.isValid() && !crashFiles(s_unfinished).isEmpty();
+}
+
+QDateTime unfinishedSince()
+{
+    return s_unfinished;
+}
+
+QStringList crashesSince(const QDateTime& _since)
+{
+    QStringList paths;
+    const auto files = crashFiles(_since);
+    for (const QFileInfo& file : files) {
+        if (file.suffix() == "ips" && file.lastModified() > _since) {
+            paths << file.filePath();
+        }
+    }
+    return paths;
+}
+
+int memoryGigabytes()
+{
+    qint64 memory = 0;
+    size_t size = sizeof(memory);
+    sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
+    return int(memory >> 30);
 }
 
 QString make(const QString& _folder, const QString& _note, const QImage& _window, QString* _error)

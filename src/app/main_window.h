@@ -35,6 +35,9 @@ public:
     void closeUpdate();
     /** Revisa si hay una; a mano, contesta siempre. */
     void checkUpdates(bool _asked);
+    /** Los cierres inesperados: preguntar la primera vez, mandar si dijo que sí o solo avisar. */
+    void watchFaults();
+    void askAboutFaults(const QString& _what);
     /** Revisa al abrir y cada día. Lo llama `main`: las pruebas no salen a internet. */
     void watchUpdates();
     /** Guarda, cierra y vuelve a abrir la app en el mismo proyecto. */
@@ -97,7 +100,8 @@ private:
     QString settingsKey() const;
     bool settingsInEditor() const;
     QPointer<class CreateProjectDialog> m_create;
-    QPointer<UpdateNotice> m_update;
+    QPointer<QWidget> m_update; //!< el aviso de versión o la pregunta de los fallos
+    void showNotice(QWidget* _notice, const QString& _title);
     Updates::Host updatesHost();
 
     QMenu* m_recentMenu = nullptr;

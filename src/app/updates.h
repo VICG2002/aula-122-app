@@ -43,6 +43,9 @@ void check(QWidget* _window, const Host& _host, bool _asked);
 /** Revisa al abrir y, si Aula se queda abierta, cada día. */
 void watch(QWidget* _window, const Host& _host);
 
+/** Hace _act cuando nadie toque nada y _isFree lo permita. Uno a la vez por _name. */
+void whenQuiet(QWidget* _window, const char* _name, const std::function<bool()>& _isFree, const std::function<void()>& _act);
+
 } // namespace Updates
 
 /** Lo que va dentro de la hoja de vidrio (`PageSheet`): qué versión es, qué cambió y qué hacer. */

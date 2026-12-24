@@ -3,6 +3,7 @@
 #include "projects/level_gallery.h"
 #include "projects/recent_projects.h"
 
+#include "app/fault_sender.h"
 #include "app/preferences.h"
 #include "app/settings_history.h"
 #include "document/spelling.h"
@@ -273,6 +274,15 @@ SettingsDialog::SettingsDialog(const QString& _sceneNumbers, const QString& _pro
     addRow(general, tr("Avisar de versiones nuevas"),
            tr("Una vez al día revisa en internet si hay una. No manda nada tuyo ni descarga nada por su cuenta."),
            updates);
+    if (!FaultSender::address().isEmpty()) {
+        auto faults = makeSwitch(FaultSender::answer() == FaultSender::Answer::Yes);
+        faults->setObjectName("mandarFallos");
+        connect(faults, &QCheckBox::toggled, this, [](bool _on) { FaultSender::setAnswer(_on, false); });
+        addRow(general, tr("Mandar los fallos a Diez50"),
+               tr("Si Aula se cierra de golpe, manda en qué parte del programa falló, la versión y qué Mac es. Nunca lo que "
+                  "escribes ni los nombres de tus proyectos."),
+               faults);
+    }
     general->addStretch();
 
     // Solo se arma la sección que se ve; las demás, al abrirlas o buscar (el autor, 22-dic: Ajustes tardaba en

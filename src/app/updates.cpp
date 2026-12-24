@@ -81,26 +81,26 @@ private:
     QElapsedTimer m_since;
 };
 
-void showWhenQuiet(QWidget* _window, const Host& _host, const Release& _release)
+} // namespace
+
+void whenQuiet(QWidget* _window, const char* _name, const std::function<bool()>& _isFree, const std::function<void()>& _act)
 {
-    if (_window->findChild<QObject*>("esperaAviso", Qt::FindDirectChildrenOnly)) {
+    if (_window->findChild<QObject*>(_name, Qt::FindDirectChildrenOnly)) {
         return; // ya hay uno esperando
     }
     auto timer = new QTimer(_window);
-    timer->setObjectName("esperaAviso");
+    timer->setObjectName(_name);
     auto quiet = new Quiet(timer);
     QObject::connect(timer, &QTimer::timeout, _window, [=] {
-        if (quiet->isQuiet() && _window->isVisible() && !_window->isMinimized() && _host.isFree()) {
+        if (quiet->isQuiet() && _window->isVisible() && !_window->isMinimized() && _isFree()) {
             timer->stop();
             timer->setObjectName({});
             timer->deleteLater();
-            _host.show(_release);
+            _act();
         }
     });
     timer->start(500);
 }
-
-} // namespace
 
 std::optional<Release> parse(const QByteArray& _json)
 {
@@ -176,7 +176,7 @@ void check(QWidget* _window, const Host& _host, bool _asked)
             }
             // Sin instalador para este sistema no hay nada que ofrecer; a mano sí se enseña.
             if (isNew && !release->file.isEmpty() && QSettings().value(kSkipped).toString() != release->version) {
-                showWhenQuiet(window, _host, *release);
+                whenQuiet(window, "esperaAviso", _host.isFree, [show = _host.show, release = *release] { show(release); });
             }
         });
     });

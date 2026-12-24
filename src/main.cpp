@@ -104,12 +104,7 @@ int main(int argc, char* argv[])
     FaultReport::started();
     qInfo("Aula 122 %s abierta", qPrintable(QApplication::applicationVersion()));
     // macOS tarda unos segundos en escribir su informe del cierre.
-    QTimer::singleShot(4000, &window, [&window] {
-        if (FaultReport::crashedLastTime()) {
-            qWarning("La vez pasada Aula se cerró de golpe: hay un informe de macOS");
-            Motion::toast(&window, QObject::tr("La vez pasada Aula se cerró de golpe. En Ayuda › Reportar un fallo se guarda qué pasó."), true);
-        }
-    });
+    QTimer::singleShot(4000, &window, [&window] { window.watchFaults(); });
 
     window.watchUpdates(); // aquí y no en la ventana: las pruebas no salen a internet
 
