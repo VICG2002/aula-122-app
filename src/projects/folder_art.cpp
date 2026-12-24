@@ -260,6 +260,36 @@ bool layWhole(QPainter& _painter, const QRectF& _rect, const QString& _name, qre
     return true;
 }
 
+/**
+ * El mismo contorno con menos puntos, para pasarle una pluma ancha y tenue. La pluma de Qt regresa al centro del trazo en
+ * cada punto: con cientos de puntos y un trazo ancho, un libro tardaba tres cuartos de segundo en dibujarse y casi todo era
+ * eso. Con un punto por cada tercio de su ancho el trazo se ve igual.
+ */
+QPainterPath coarse(const QPainterPath& _path, qreal _width)
+{
+    constexpr qreal kFine = 200; // las curvas se parten como si se vieran de muy cerca
+    const qreal step = _width * 0.3;
+    QPainterPath result;
+    for (const QPolygonF& fine : _path.toSubpathPolygons(QTransform::fromScale(kFine, kFine))) {
+        QPolygonF kept;
+        for (int i = 0; i < fine.size(); ++i) {
+            const QPointF at = fine.at(i) / kFine;
+            const QPointF away = kept.isEmpty() ? QPointF() : at - kept.last();
+            if (kept.isEmpty() || std::hypot(away.x(), away.y()) >= step) {
+                kept << at;
+            }
+        }
+        if (kept.size() < 4) { // un contorno chico, entero
+            kept = QTransform::fromScale(1 / kFine, 1 / kFine).map(fine);
+        }
+        result.addPolygon(kept);
+        if (fine.isClosed()) {
+            result.closeSubpath();
+        }
+    }
+    return result;
+}
+
 /** Un papel suelto (hoja, ficha, post-it) con su sombrita sobre lo de abajo. */
 void looseSheet(QPainter& _painter, const QRectF& _rect, qreal _angle, const QColor& _color)
 {
@@ -283,9 +313,14 @@ void looseSheet(QPainter& _painter, const QRectF& _rect, qreal _angle, const QCo
     _painter.setPen(Qt::NoPen);
     _painter.setBrush(_color);
     _painter.drawRect(r);
-    _painter.setPen(QPen(QColor(60, 45, 25, 60), 0.012));
-    _painter.setBrush(Qt::NoBrush);
-    _painter.drawRect(r);
+    // El contorno, también en franjas: con la pluma era la mitad de lo que costaba dibujar un binder lleno.
+    constexpr qreal kLine = 0.012;
+    const QColor line(60, 45, 25, 60);
+    const QRectF o = r.adjusted(-kLine / 2, -kLine / 2, kLine / 2, kLine / 2);
+    _painter.fillRect(QRectF(o.left(), o.top(), o.width(), kLine), line);
+    _painter.fillRect(QRectF(o.left(), o.bottom() - kLine, o.width(), kLine), line);
+    _painter.fillRect(QRectF(o.left(), o.top() + kLine, kLine, o.height() - 2 * kLine), line);
+    _painter.fillRect(QRectF(o.right() - kLine, o.top() + kLine, kLine, o.height() - 2 * kLine), line);
     _painter.restore();
 }
 
@@ -1309,7 +1344,7 @@ void ruinCardboard(QPainter& _painter, const QColor& _core, qreal _damage, qreal
         _painter.setBrush(Qt::NoBrush);
         for (const auto& [width, alpha] : { std::pair(0.5, 12), std::pair(0.24, 15), std::pair(0.09, 20), std::pair(0.022, 70) }) {
             _painter.setPen(QPen(QColor(104, 66, 24, int(alpha * _strength)), width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            _painter.drawPath(tide);
+            _painter.drawPath(width > 0.05 ? coarse(tide, width) : tide);
         }
     };
     water({ r.right() - 0.9, r.bottom() - 1.7 }, 2.2, 1.0);
@@ -1424,7 +1459,7 @@ void bareBoard(QPainter& _painter, const QPainterPath& _hole, const QColor& _vin
     _painter.setBrush(Qt::NoBrush);
     for (int i = 5; i >= 1; --i) {
         _painter.setPen(QPen(QColor(255, 255, 255, 13), 0.035 * i, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        _painter.drawPath(_hole);
+        _painter.drawPath(coarse(_hole, 0.035 * i));
     }
     _painter.setPen(Qt::NoPen);
     _painter.fillPath(_hole, QColor(178, 167, 146));
@@ -2373,7 +2408,7 @@ void oldPages(QPainter& _painter, qreal _scale, uint _seed)
         _painter.setClipPath(sheet, Qt::IntersectClip);
         for (const auto& [wide, alpha] : { std::pair(0.7, 26), std::pair(0.34, 34), std::pair(0.12, 60) }) { // tostada
             _painter.setPen(QPen(QColor(112, 66, 22, alpha), wide));
-            _painter.drawPath(sheet);
+            _painter.drawPath(coarse(sheet, wide));
         }
         if (i == 23) {
             multiplyFiber(_painter, sheet, _scale, _seed, 1.0);

@@ -1445,6 +1445,7 @@ private slots:
         page.addPhotos({ photo() }, QPointF(600, 0));
         auto picture = static_cast<CorkNote*>(page.view()->scene()->selectedItems().first());
         picture->setCaption(true);
+        QCOMPARE(picture->current().font, QString("Bradley Hand")); // la letra del plumón que eligió el autor
         picture->startEditing();
         for (int i = 0; i < 60; ++i) {
             QTest::keyClicks(page.view()->viewport(), "verano ");
@@ -3956,6 +3957,70 @@ private slots:
     }
 
     /** Pintar la pestaña Tiempo no escribe los globos de sus 200 días: solo el del día señalado. */
+    void markerLetters()
+    {
+        // La misma foto con cada letra de mano, para elegir la del plumón: AULA_CAPTURA_PLUMON=<png>.
+        const QString out = qEnvironmentVariable("AULA_CAPTURA_PLUMON");
+        if (out.isEmpty()) {
+            QSKIP("AULA_CAPTURA_PLUMON=<png> para verla");
+        }
+        const auto p = project();
+        const QStringList fonts { "Marker Felt", "Bradley Hand", "Noteworthy", "Chalkboard SE", "SignPainter", "Brush Script MT" };
+        QDir(p.path()).mkpath("corcho");
+        QVERIFY(QFile::copy(photo(), QDir(p.path()).filePath("corcho/plumon.jpg")));
+        CorkBoard board;
+        for (int i = 0; i < fonts.size(); ++i) {
+            CorkBoard::Item item;
+            item.id = CorkBoard::newId();
+            item.kind = CorkBoard::Kind::Photo;
+            item.file = "corcho/plumon.jpg";
+            item.caption = true;
+            item.font = fonts.at(i);
+            item.align = CorkBoard::HAlign::Center;
+            item.valign = CorkBoard::VAlign::Middle;
+            item.text = QStringLiteral("La azotea, mañana 7:40");
+            item.rect = QRectF(QPointF((i % 3) * 390, (i / 3) * 360), QSizeF(CorkBoard::inches(5), CorkBoard::inches(4.2)));
+            board.items.append(item);
+        }
+        QDir(p.path()).mkpath(".aula");
+        {
+            QFile file(QDir(p.path()).filePath(CorkBoard::kFile));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(board.toJson());
+        }
+        CorkPage page;
+        page.resize(1500, 1000);
+        page.show();
+        QVERIFY(page.setProject(p));
+        page.goHome();
+        QTest::qWait(1500);
+        QVERIFY(page.grab().save(out));
+    }
+
+    /** La lista «Dónde» no crece por estarla mirando: el segundo que cuenta Estadísticas ya tenía su renglón. */
+    void theTimeTabDoesNotGrowWhileWatched()
+    {
+        const QDate today = QDate::currentDate();
+        const QMap<QString, TimeView::Place> names = { { "texto.md", { "Guion", "Documentos" } },
+                                                       { WorkTime::kStatistics, { "Estadísticas", "Proyecto" } } };
+        const auto day = [&](int _watching) {
+            WorkTime::Day one { today, 600, 0, {}, {} };
+            one.places["texto.md"].writing = 600;
+            if (_watching > 0) {
+                one.places[WorkTime::kStatistics].thinking = _watching;
+                one.thinking = _watching;
+            }
+            return QVector<WorkTime::Day> { one };
+        };
+        TimeView view;
+        view.setData(day(0), {}, {}, names);
+        const int before = view.heightForWidth(1200);
+        for (int seconds : { 1, 30, 90 }) {
+            view.setData(day(seconds), {}, {}, names);
+            QCOMPARE(view.heightForWidth(1200), before);
+        }
+    }
+
     void theTimeTabWritesOnlyTheDayUnderTheMouse()
     {
         const QDate today = QDate::currentDate();

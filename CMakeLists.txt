@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Aula122 VERSION 0.66.0 LANGUAGES CXX OBJCXX)
+project(Aula122 VERSION 0.67.0 LANGUAGES CXX OBJCXX)
 
 # Sin tipo, optimizado (con símbolos para perfilar): lo que se mide en las pruebas tiene que ser lo que usa el autor. Sin esto
 # se compilaba sin optimizar y las pantallas parecían tardar el doble (22-dic).
@@ -324,6 +324,12 @@ add_executable(test_cork tests/test_cork.cpp resources/resources.qrc)
 target_link_libraries(test_cork PRIVATE aula_ui Qt6::Test)
 add_test(NAME cork COMMAND test_cork)
 set_tests_properties(cork PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Qué tan rápido se leen, se hacen y se pintan las texturas (con AULA_TEXTURAS=<carpeta>, las de verdad).
+add_executable(test_textures tests/test_textures.cpp resources/resources.qrc)
+target_link_libraries(test_textures PRIVATE aula_ui Qt6::Test)
+add_test(NAME textures COMMAND test_textures)
+set_tests_properties(textures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # La app entera, filmada cuadro por cuadro: 60 cuadros por segundo, sin destellos ni saltos.
 add_executable(test_fluidity tests/test_fluidity.cpp tests/film.h resources/resources.qrc)

@@ -10,6 +10,7 @@
 #include "theme/theme.h"
 #include "theme/widgets.h"
 
+#include <QSet>
 #include <QFileInfo>
 #include <QHash>
 #include <QIcon>
@@ -960,7 +961,10 @@ private:
             if (inkTexture > 0) {
                 const bool typed = family.contains("Typewriter") || family.contains("Courier");
                 // En una foto, el plumón queda sobre plástico: se corre y brilla.
-                const bool marker = family == QLatin1String("Marker Felt");
+                // Va con el papel y no con una letra en particular: en una foto, toda letra de mano está escrita con plumón.
+                static const QSet<QString> byHand { "Marker Felt", "SignPainter", "Noteworthy", "Chalkboard SE", "Bradley Hand", "Snell Roundhand" };
+                const bool marker = family == QLatin1String("Marker Felt")
+                    || (item.kind == CorkBoard::Kind::Photo && byHand.contains(family));
                 const qreal perCm = CorkBoard::kUnitsPerInch / 2.54 * _deviceScale;
                 if (marker && item.kind == CorkBoard::Kind::Photo) {
                     InkWear::bleed(&layer, perCm * inkTexture);

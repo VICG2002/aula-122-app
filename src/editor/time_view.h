@@ -43,6 +43,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* _event) override;
     void mousePressEvent(QMouseEvent* _event) override;
     void leaveEvent(QEvent* _event) override;
+    void showEvent(QShowEvent* _event) override;
 
 private:
     struct Hit {

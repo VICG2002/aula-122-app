@@ -157,9 +157,14 @@ QVector<TimeView::Row> TimeView::rows() const
             untrackedWriting += qMax(0, day.writing - placedWriting);
         }
     }
+    // Mirar esta pantalla también cuenta: su renglón está desde el principio. Si no, salía al segundo de abrirla y la
+    // hoja crecía a la vista.
+    if (m_names.contains(WorkTime::kStatistics)) {
+        sum[WorkTime::kStatistics];
+    }
     QVector<Row> result;
     for (auto it = sum.cbegin(); it != sum.cend(); ++it) {
-        if (it.value().total() <= 0) {
+        if (it.value().total() <= 0 && it.key() != QLatin1String(WorkTime::kStatistics)) {
             continue;
         }
         Place place = m_names.value(it.key());
@@ -720,6 +725,13 @@ void TimeView::mousePressEvent(QMouseEvent* _event)
             return;
         }
     }
+}
+
+void TimeView::showEvent(QShowEvent* _event)
+{
+    QWidget::showEvent(_event);
+    // Escondida, Qt no le dice a la hoja que cambió de alto: se quedaba con el de antes y crecía un segundo después.
+    updateGeometry();
 }
 
 void TimeView::leaveEvent(QEvent*)

@@ -483,8 +483,8 @@ public:
         m_item.caption = _on;
         if (_on) {
             if (m_item.text.isEmpty()) {
-                // Como se escribe una polaroid: con plumón y al centro.
-                m_item.font = m_item.font.isEmpty() ? QStringLiteral("Marker Felt") : m_item.font;
+                // Como se escribe una polaroid: con plumón y al centro. La letra la eligió el autor (23-dic).
+                m_item.font = m_item.font.isEmpty() ? QStringLiteral("Bradley Hand") : m_item.font;
                 m_item.align = CorkBoard::HAlign::Center;
                 m_item.valign = CorkBoard::VAlign::Middle;
             }
