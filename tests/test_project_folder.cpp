@@ -1,6 +1,9 @@
 #include "storage/project_undo.h"
 #include "storage/project_folder.h"
 #include "storage/backups.h"
+#include "storage/marks.h"
+#include "storage/open_document.h"
+#include "storage/safe_write.h"
 #include "storage/file_watch.h"
 #include "storage/memory_tidy.h"
 
@@ -817,6 +820,83 @@ private slots:
         QCOMPARE(told.count(), 0);
         qInfo() << "pedirlo tardó a lo más" << slowest / 1000.0 << "ms";
         QVERIFY2(slowest < 20000, qPrintable(QString("%1 ms").arg(slowest / 1000.0)));
+    }
+
+    /** Otro programa escribe justo entre que Aula mira el archivo y lo escribe. */
+    void aChangeInTheInstantOfSavingIsKept()
+    {
+        QTemporaryDir dir;
+        const auto project = ProjectFolder::create(dir.path(), "Instante", Manuscript::Kind::Novel);
+        const auto put = [&](const QString& _file, const QByteArray& _what) {
+            QSaveFile file(project.documentPath(_file));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(_what) == _what.size() && file.commit());
+        };
+        const auto leftovers = [&] {
+            return QDir(project.path()).entryList({ ".guardando-*" }, QDir::Files | QDir::Hidden).size();
+        };
+        const auto copies = [&] {
+            QStringList all;
+            for (const auto& name : QDir(project.path()).entryList({ "*(conflicto *" }, QDir::Files)) {
+                all.append(project.readDocument(name));
+            }
+            return all;
+        };
+        put("texto.md", "Al principio.\n");
+        OpenDocument open;
+        QString text;
+        QVERIFY(open.open(project, "texto.md", &text));
+
+        SafeWrite::beforeNextReplace([&] { put("texto.md", "Lo de fuera.\n"); });
+        QCOMPARE(open.save("Lo de aquí.\n"), OpenDocument::Saved::Aside);
+        QCOMPARE(project.readDocument("texto.md"), QString("Lo de fuera.\n"));
+        QCOMPARE(copies(), QStringList { "Lo de aquí.\n" });
+        QVERIFY(open.inConflict());
+
+        // Elegir lo de aquí mientras vuelve a cambiar: las dos versiones de fuera quedan en su copia.
+        SafeWrite::beforeNextReplace([&] { put("texto.md", "Otra de fuera.\n"); });
+        QVERIFY(open.keepMine("Lo de aquí, más.\n"));
+        QCOMPARE(project.readDocument("texto.md"), QString("Lo de aquí, más.\n"));
+        QVERIFY(copies().contains("Lo de fuera.\n"));
+        QVERIFY(copies().contains("Otra de fuera.\n"));
+
+        // El archivo no estaba y aparece en ese instante.
+        QVERIFY(QFile::remove(project.documentPath("texto.md")));
+        SafeWrite::beforeNextReplace([&] { put("texto.md", "Apareció.\n"); });
+        QCOMPARE(open.save("Lo de aquí, al final.\n"), OpenDocument::Saved::Aside);
+        QCOMPARE(project.readDocument("texto.md"), QString("Apareció.\n"));
+        QVERIFY(copies().contains("Lo de aquí, al final.\n"));
+
+        // La ficha del proyecto: quedan los dos cambios.
+        SafeWrite::beforeNextReplace([&] { QVERIFY(project.setAuthor("De fuera")); });
+        QVERIFY(project.setTagline("De aquí"));
+        QCOMPARE(project.author(), QString("De fuera"));
+        QCOMPARE(project.tagline(), QString("De aquí"));
+        QCOMPARE(leftovers(), 0);
+    }
+
+    void savingKeepsPermissionsAndRespectsProtectedFiles()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("uno.md");
+        QString error;
+        QCOMPARE(SafeWrite::replace(path, "a", {}, &error), SafeWrite::Result::Written);
+        QCOMPARE(SafeWrite::replace(path, "b", {}, &error), SafeWrite::Result::Changed); // ya estaba
+        const auto mine = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser;
+        QVERIFY(QFile::setPermissions(path, mine));
+        QCOMPARE(SafeWrite::replace(path, "b", QByteArray("a"), &error), SafeWrite::Result::Written);
+        QCOMPARE(QFile::permissions(path), mine);
+        // Un enlace sigue siendo un enlace.
+        const QString link = dir.filePath("enlace.md");
+        QVERIFY(QFile::link(path, link));
+        QCOMPARE(SafeWrite::replace(link, "c", QByteArray("b"), &error), SafeWrite::Result::Written);
+        QVERIFY(QFileInfo(link).isSymLink());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadUser));
+        QCOMPARE(SafeWrite::replace(path, "d", QByteArray("c"), &error), SafeWrite::Result::Failed);
+        QVERIFY(!error.isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("c"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 2);
     }
 };
 

@@ -1,5 +1,7 @@
 #include "cork_board.h"
 
+#include "safe_write.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -460,6 +462,7 @@ bool CorkFile::changedOnDisk(CorkBoard* _board) const
         }
         now = file.readAll();
     }
+    m_seen = now;
     if (now == m_onDisk) {
         return false;
     }
@@ -473,14 +476,10 @@ bool CorkFile::changedOnDisk(CorkBoard* _board) const
     return true;
 }
 
-void CorkFile::accept(const CorkBoard& _board)
+void CorkFile::accept()
 {
-    QFile file(path());
-    if (file.open(QIODevice::ReadOnly)) {
-        m_onDisk = file.readAll();
-    } else {
-        m_onDisk = _board.isEmpty() ? QByteArray() : _board.toJson();
-    }
+    // Lo que se vio, no lo que haya ahora: si cambió otra vez, falta mostrarlo.
+    m_onDisk = m_seen;
 }
 
 CorkFile::Saved CorkFile::save(const CorkBoard& _board, QString* _error, CorkBoard* _theirs)
@@ -492,10 +491,56 @@ CorkFile::Saved CorkFile::save(const CorkBoard& _board, QString* _error, CorkBoa
     if (json == m_onDisk || (_board.isEmpty() && m_onDisk.isEmpty())) {
         return Saved::Nothing;
     }
-    // Antes de escribir, ¿alguien más lo cambió?
-    CorkBoard theirs;
-    if (changedOnDisk(&theirs)) {
-        const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH.mm.ss");
+    const auto fail = [&](const QString& _why) {
+        if (_error) {
+            *_error = _why;
+        }
+        return Saved::Failed;
+    };
+    const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH.mm.ss");
+    // Si cambia en el instante entre mirarlo y escribirlo, se vuelve a mirar.
+    for (int i = 0; i < 5; ++i) {
+        // Antes de escribir, ¿alguien más lo cambió?
+        std::optional<QByteArray> now;
+        if (QFile file(path()); file.exists()) {
+            if (!file.open(QIODevice::ReadOnly)) {
+                return fail(file.errorString());
+            }
+            now = file.readAll();
+            if (file.error() != QFileDevice::NoError) {
+                return fail(file.errorString()); // una lectura a medias no es el corcho
+            }
+        }
+        if (now.value_or(QByteArray()) == m_onDisk) {
+            QDir(m_project.path()).mkpath(".aula");
+            QString error;
+            switch (SafeWrite::replace(path(), json, now, &error)) {
+            case SafeWrite::Result::Written:
+                m_onDisk = json;
+                return Saved::Written;
+            case SafeWrite::Result::Failed:
+                return fail(error);
+            case SafeWrite::Result::Changed:
+                continue;
+            }
+        }
+        CorkBoard theirs;
+        if (!CorkBoard::fromJson(now.value_or(QByteArray()), &theirs)) {
+            // Dañado o a medio escribir por otro programa: no se tira; queda aparte, entero.
+            const QString damaged
+                = QDir(m_project.path()).filePath(QString(".aula/corcho (dañado %1).json").arg(stamp));
+            QString error;
+            if (!SafeWrite::replaceKeeping(path(), json, damaged, &error)) {
+                return fail(error);
+            }
+            qWarning("El corcho estaba dañado en el disco; quedó aparte en %s", qUtf8Printable(damaged));
+            m_onDisk = json;
+            if (_error) {
+                *_error = QObject::tr("El archivo del corcho estaba dañado: se guardó lo de aquí y el dañado "
+                                      "quedó en «%1».").arg(QFileInfo(damaged).fileName());
+            }
+            return Saved::Written;
+        }
         const QString aside = QDir(m_project.path())
                                   .filePath(QString(".aula/corcho (conflicto %1).json").arg(stamp));
         QSaveFile file(aside);
@@ -506,22 +551,13 @@ CorkFile::Saved CorkFile::save(const CorkBoard& _board, QString* _error, CorkBoa
             return Saved::Failed;
         }
         m_aside = aside;
-        accept(theirs);
+        m_onDisk = now.value_or(QByteArray());
         if (_theirs) {
             *_theirs = theirs;
         }
         return Saved::Aside;
     }
-    QDir(m_project.path()).mkpath(".aula");
-    QSaveFile file(path());
-    if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) {
-        if (_error) {
-            *_error = file.errorString();
-        }
-        return Saved::Failed;
-    }
-    m_onDisk = json;
-    return Saved::Written;
+    return fail(QObject::tr("Otro programa está cambiando el corcho."));
 }
 
 QString CorkFile::asidePath() const

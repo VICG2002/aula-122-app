@@ -19,6 +19,7 @@
 #include "editor/card_deck.h"
 #include "editor/carried_card.h"
 #include "editor/video_links.h"
+#include "storage/safe_write.h"
 #include "storage/web.h"
 #include "editor/page_editor.h"
 #include "editor/cork_texture.h"
@@ -671,6 +672,46 @@ private slots:
         QCOMPARE(page.board().items.size(), 1);
         page.undo();
         QCOMPARE(page.board().items.size(), 2);
+    }
+
+    /** El corcho cambia, o se daña, justo cuando Aula lo guarda. */
+    void aCorkChangedWhileSavingLosesNothing()
+    {
+        const auto p = project();
+        const auto put = [&](const QByteArray& _what) {
+            QFile file(QDir(p.path()).filePath(CorkBoard::kFile));
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(_what) == _what.size());
+        };
+        const auto aside = [&](const QString& _pattern) {
+            const QDir dir(QDir(p.path()).filePath(".aula"));
+            const auto names = dir.entryList({ _pattern }, QDir::Files);
+            QFile file(names.size() == 1 ? dir.filePath(names.first()) : QString());
+            return names.size() == 1 && file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        CorkPage page;
+        QVERIFY(page.setProject(p));
+        page.addNote(CorkBoard::Kind::PostIt, {}, CorkBoard::Ruling::Blank, QPointF(0, 0), false);
+        QVERIFY(page.saveNow());
+        CorkBoard theirs;
+        theirs.items = { { "fuera", CorkBoard::Kind::PostIt, QRectF(0, 0, 200, 200), {},
+                           CorkBoard::Ruling::Blank, "de fuera", {} } };
+        page.addNote(CorkBoard::Kind::Card, {}, CorkBoard::Ruling::Blank, QPointF(300, 0), false);
+        SafeWrite::beforeNextReplace([&] { put(theirs.toJson()); });
+        QVERIFY(page.saveNow());
+        QVERIFY(disk(p).contains("de fuera"));
+        CorkBoard mine;
+        QVERIFY(CorkBoard::fromJson(aside("corcho (conflicto *).json"), &mine));
+        QCOMPARE(mine.items.size(), 2);
+
+        // Otro programa lo deja a medias con el corcho abierto: queda aparte, entero, y lo de aquí se guarda.
+        put("{ \"elementos\": [ a medias");
+        page.addNote(CorkBoard::Kind::Card, {}, CorkBoard::Ruling::Blank, QPointF(600, 0), false);
+        QVERIFY(page.saveNow());
+        QCOMPARE(aside("corcho (dañado *).json"), QByteArray("{ \"elementos\": [ a medias"));
+        QVERIFY(disk(p).contains("de fuera"));
+        CorkBoard now;
+        QVERIFY(CorkBoard::fromJson(QByteArray(disk(p)), &now));
+        QCOMPARE(now.items.size(), 2);
     }
 
     void unreadableFileIsNotOverwritten()

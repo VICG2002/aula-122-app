@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Aula122 VERSION 0.65.0 LANGUAGES CXX OBJCXX)
+project(Aula122 VERSION 0.66.0 LANGUAGES CXX OBJCXX)
 
 # Sin tipo, optimizado (con símbolos para perfilar): lo que se mide en las pruebas tiene que ser lo que usa el autor. Sin esto
 # se compilaba sin optimizar y las pantallas parecían tardar el doble (22-dic).
@@ -46,6 +46,8 @@ add_library(aula_core STATIC
     src/document/spelling_mac.mm
     src/storage/file_watch.h
     src/storage/file_watch.cpp
+    src/storage/safe_write.h
+    src/storage/safe_write.cpp
     src/storage/open_document.h
     src/storage/open_document.cpp
     src/storage/backups.h

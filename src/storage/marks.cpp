@@ -1,12 +1,13 @@
 #include "storage/marks.h"
 
+#include "storage/safe_write.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QSaveFile>
 #include <QUuid>
 
 #include <algorithm>
@@ -127,7 +128,8 @@ Marks::Marks(const QString& _projectPath)
     }
 }
 
-bool Marks::read(QHash<QString, QVector<Mark>>* _files, QJsonObject* _rest, QString* _error) const
+bool Marks::read(QHash<QString, QVector<Mark>>* _files, QJsonObject* _rest, QString* _error,
+                 std::optional<QByteArray>* _raw) const
 {
     QFile file(m_path);
     if (!file.exists()) {
@@ -138,7 +140,11 @@ bool Marks::read(QHash<QString, QVector<Mark>>* _files, QJsonObject* _rest, QStr
         return false;
     }
     QJsonParseError parse;
-    const auto document = QJsonDocument::fromJson(file.readAll(), &parse);
+    const QByteArray bytes = file.readAll();
+    if (_raw) {
+        *_raw = bytes;
+    }
+    const auto document = QJsonDocument::fromJson(bytes, &parse);
     if (file.error() != QFileDevice::NoError || parse.error != QJsonParseError::NoError || !document.isObject()) {
         *_error = QCoreApplication::translate("Marks", "%1 está dañado: no se cambia.").arg(m_path);
         return false;
@@ -174,47 +180,51 @@ bool Marks::save(QString* _error)
         emit failed(error);
         return false;
     };
-    QHash<QString, QVector<Mark>> disk;
-    QJsonObject whole;
-    if (!read(&disk, &whole, &error)) {
-        return fail();
-    }
     QStringList news;
-    for (auto it = disk.begin(); it != disk.end(); ++it) {
-        const auto known = m_onDisk.value(it.key());
-        if (it.value() == known) {
-            continue;
+    // Si otro programa las cambia a la vez, se vuelven a leer y se suman otra vez.
+    auto result = SafeWrite::Result::Changed;
+    for (int i = 0; i < 5 && result == SafeWrite::Result::Changed; ++i) {
+        QHash<QString, QVector<Mark>> disk;
+        QJsonObject whole;
+        std::optional<QByteArray> seen;
+        if (!read(&disk, &whole, &error, &seen)) {
+            return fail();
         }
-        if (!m_dirty.contains(it.key())) {
-            m_files.insert(it.key(), it.value());
-            news.append(it.key());
-            continue;
-        }
-        // Cambió aquí y fuera: a lo de aquí se le suma lo que otro puso. Nunca se pierde una marca.
-        for (const Mark& mark : it.value()) {
-            if (indexOf(known, mark.id) < 0 && indexOf(m_files.value(it.key()), mark.id) < 0) {
-                m_files[it.key()].append(mark);
+        for (auto it = disk.begin(); it != disk.end(); ++it) {
+            const auto known = m_onDisk.value(it.key());
+            if (it.value() == known) {
+                continue;
+            }
+            if (!m_dirty.contains(it.key())) {
+                m_files.insert(it.key(), it.value());
                 news.append(it.key());
+                continue;
+            }
+            // Cambió aquí y fuera: a lo de aquí se le suma lo que otro puso. Nunca se pierde una marca.
+            for (const Mark& mark : it.value()) {
+                if (indexOf(known, mark.id) < 0 && indexOf(m_files.value(it.key()), mark.id) < 0) {
+                    m_files[it.key()].append(mark);
+                    news.append(it.key());
+                }
             }
         }
-    }
-    QJsonObject files;
-    for (auto it = m_files.cbegin(); it != m_files.cend(); ++it) {
-        if (it.value().isEmpty()) {
-            continue;
+        QJsonObject files;
+        for (auto it = m_files.cbegin(); it != m_files.cend(); ++it) {
+            if (it.value().isEmpty()) {
+                continue;
+            }
+            QJsonArray marks;
+            for (const Mark& mark : it.value()) {
+                marks.append(toJson(mark, it.key().endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)));
+            }
+            files.insert(it.key(), marks);
         }
-        QJsonArray marks;
-        for (const Mark& mark : it.value()) {
-            marks.append(toJson(mark, it.key().endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)));
-        }
-        files.insert(it.key(), marks);
+        whole.insert("archivos", files);
+        QDir().mkpath(QFileInfo(m_path).path());
+        result = SafeWrite::replace(m_path, QJsonDocument(whole).toJson(), seen, &error);
     }
-    whole.insert("archivos", files);
-    QDir().mkpath(QFileInfo(m_path).path());
-    QSaveFile out(m_path);
-    const QByteArray bytes = QJsonDocument(whole).toJson();
-    if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()) {
-        error = tr("No se pudo guardar lo subrayado: %1").arg(out.errorString());
+    if (result != SafeWrite::Result::Written) {
+        error = tr("No se pudo guardar lo subrayado: %1").arg(error);
         return fail();
     }
     m_onDisk = m_files;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "safe_write.h"
 #include "document/manuscript.h"
 
 #include <QDateTime>
@@ -284,9 +285,15 @@ public:
     bool removeDocument(const QString& _file, QString* _error = nullptr) const;
 
     QString documentPath(const QString& _file) const;
-    QString readDocument(const QString& _file, QString* _error = nullptr) const;
+    /** _raw, si se pide, son los bytes tal cual (sin valor si no hay archivo): los pide replaceDocument. */
+    QString readDocument(const QString& _file, QString* _error = nullptr,
+                         std::optional<QByteArray>* _raw = nullptr) const;
     bool writeDocument(const QString& _file, const QString& _text,
                        QString* _error = nullptr) const;
+    /** Lo escribe solo si en el disco sigue lo que se vio (_seen); si no, no lo toca y responde Changed. */
+    SafeWrite::Result replaceDocument(const QString& _file, const QString& _text,
+                                      const std::optional<QByteArray>& _seen,
+                                      QString* _error = nullptr) const;
     /** Como writeConflictCopy, para cualquier documento. */
     QString writeDocumentConflictCopy(const QString& _file, const QString& _text,
                                       QString* _error = nullptr) const;

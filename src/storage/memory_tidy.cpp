@@ -223,11 +223,20 @@ bool apply(const ProjectFolder& _project, const Plan& _plan, QString* _error)
                 changed = true;
             }
         }
-        if (changed
-            && !_project.writeDocument(merge.keep,
-                                       Ficha::write(type, titleOf(merge.keep), data, original),
-                                       _error)) {
-            return false;
+        if (changed) {
+            std::optional<QByteArray> seen;
+            const bool same = _project.readDocument(merge.keep, nullptr, &seen) == original;
+            const auto result = same
+                ? _project.replaceDocument(merge.keep, Ficha::write(type, titleOf(merge.keep), data, original),
+                                           seen, _error)
+                : SafeWrite::Result::Changed;
+            if (result == SafeWrite::Result::Changed && _error) {
+                *_error = QObject::tr("La ficha «%1» cambió mientras se ordenaba: no se tocó.")
+                              .arg(titleOf(merge.keep));
+            }
+            if (result != SafeWrite::Result::Written) {
+                return false;
+            }
         }
         for (const QString& file : merge.others) {
             // La foto se queda con la ficha que sigue, si esa no tiene.

@@ -16,7 +16,8 @@
  *  - Se escribe de un golpe (QSaveFile).
  *  - Antes de escribir se vuelve a leer el disco: si otro programa lo cambió, no se pisa; lo de
  *    aquí va a «.aula/corcho (conflicto <fecha>).json» y se avisa.
- *  - Un archivo que no se puede leer no es un corcho vacío: no se escribe encima.
+ *  - Un archivo que no se puede leer no es un corcho vacío: no se escribe encima. Si se daña mientras el
+ *    corcho está abierto, se guarda lo de aquí y el dañado queda en «.aula/corcho (dañado <fecha>).json».
  *  - Lo que se quita del corcho se anota en «_papelera/corcho.jsonl» (nunca se pierde).
  */
 class CorkBoard
@@ -142,7 +143,7 @@ public:
     /** ¿El archivo cambió fuera desde lo último que se leyó o escribió? Con true, _board lo trae. */
     bool changedOnDisk(CorkBoard* _board = nullptr) const;
     /** Se tomó lo del disco. */
-    void accept(const CorkBoard& _board);
+    void accept();
     /** La copia de conflicto más reciente (vacío si no hubo). */
     QString asidePath() const;
 
@@ -161,6 +162,7 @@ public:
 private:
     QString uniquePhotoPath(const QString& _name) const;
     ProjectFolder m_project;
+    mutable QByteArray m_seen; //!< lo que leyó changedOnDisk: es lo que accept da por visto
     QByteArray m_onDisk; //!< lo último que se leyó o escribió (vacío: no había archivo)
     bool m_open = false;
     QString m_aside;

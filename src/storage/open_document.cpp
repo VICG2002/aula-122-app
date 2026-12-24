@@ -73,12 +73,13 @@ OpenDocument::Saved OpenDocument::save(const QString& _text, QString* _error)
     if (m_conflict) {
         return writeAside(_text, &error) ? Saved::Aside : failed();
     }
+    std::optional<QByteArray> seen; // lo que hay en el disco, tal cual; sin valor, no está
     if (QFileInfo::exists(m_project.documentPath(m_file))) {
         if (_text == m_clean) {
             clearRescue();
             return Saved::Nothing;
         }
-        const QString now = m_project.readDocument(m_file, &error);
+        const QString now = m_project.readDocument(m_file, &error, &seen);
         if (!error.isEmpty()) {
             return failed();
         }
@@ -92,7 +93,14 @@ OpenDocument::Saved OpenDocument::save(const QString& _text, QString* _error)
             return writeAside(_text, &error) ? Saved::Aside : failed();
         }
     }
-    if (!m_project.writeDocument(m_file, _text, &error)) {
+    switch (m_project.replaceDocument(m_file, _text, seen, &error)) {
+    case SafeWrite::Result::Written:
+        break;
+    case SafeWrite::Result::Changed:
+        // Cambió en el instante entre mirarlo y escribirlo: sigue ahí, sin tocar.
+        startConflict();
+        return writeAside(_text, &error) ? Saved::Aside : failed();
+    case SafeWrite::Result::Failed:
         return failed();
     }
     accept(_text, _text);
@@ -151,12 +159,21 @@ void OpenDocument::startConflict()
 bool OpenDocument::keepMine(const QString& _text, QString* _error)
 {
     QString error;
-    const bool exists = QFileInfo::exists(m_project.documentPath(m_file));
-    const QString theirs = m_project.readDocument(m_file, &error);
-    const bool differs = exists && theirs != _text && !theirs.trimmed().isEmpty();
-    if (!error.isEmpty()
-        || (differs && m_project.writeDocumentConflictCopy(m_file, theirs, &error).isEmpty())
-        || !m_project.writeDocument(m_file, _text, &error)) {
+    auto result = SafeWrite::Result::Changed;
+    // Si vuelve a cambiar mientras se guarda, esa versión también se lleva su copia.
+    for (int i = 0; i < 5 && result == SafeWrite::Result::Changed; ++i) {
+        std::optional<QByteArray> seen;
+        const QString theirs = m_project.readDocument(m_file, &error, &seen);
+        const bool differs = seen && theirs != _text && !theirs.trimmed().isEmpty();
+        result = !error.isEmpty()
+                || (differs && m_project.writeDocumentConflictCopy(m_file, theirs, &error).isEmpty())
+            ? SafeWrite::Result::Failed
+            : m_project.replaceDocument(m_file, _text, seen, &error);
+    }
+    if (result != SafeWrite::Result::Written) {
+        if (error.isEmpty()) {
+            error = QObject::tr("Otro programa está cambiando %1.").arg(m_file);
+        }
         rescue(_text);
         if (_error) {
             *_error = error;

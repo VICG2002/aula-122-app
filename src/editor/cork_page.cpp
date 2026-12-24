@@ -2591,6 +2591,9 @@ bool CorkPage::saveNow()
         return true;
     case CorkFile::Saved::Written:
         showSaved(true);
+        if (!error.isEmpty()) {
+            emit statusMessage(error); // se guardó, y lo que había estaba dañado: dice dónde quedó
+        }
         m_saved = now;
         if (!m_watcher->files().contains(m_file.path())) {
             m_watcher->addPath(m_file.path());
@@ -2630,7 +2633,7 @@ void CorkPage::checkDisk()
     }
     if (board() == m_saved && !editingText()) {
         // Sin cambios aquí: se toma lo de fuera (y se puede deshacer).
-        m_file.accept(theirs);
+        m_file.accept();
         takeTheirs(theirs);
     }
     // Con cambios aquí, el próximo guardado lo nota y aparta una copia.

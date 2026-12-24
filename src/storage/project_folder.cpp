@@ -36,8 +36,11 @@ bool writeFileAtomically(const QString& _filePath, const QString& _content, QStr
     return true;
 }
 
-QString readFile(const QString& _filePath, QString* _error)
+QString readFile(const QString& _filePath, QString* _error, std::optional<QByteArray>* _raw = nullptr)
 {
+    if (_raw) {
+        _raw->reset();
+    }
     QFile file(_filePath);
     if (!file.exists()) {
         return {};
@@ -56,7 +59,18 @@ QString readFile(const QString& _filePath, QString* _error)
         }
         return {};
     }
+    if (_raw) {
+        *_raw = bytes;
+    }
     return ProjectFolder::decodeText(bytes);
+}
+
+/** Cuántas veces se vuelve a leer y a intentar si otro programa escribe justo a la vez. */
+constexpr int kTries = 5;
+
+QString keepsChanging(const QString& _filePath)
+{
+    return QObject::tr("Otro programa está cambiando %1: no se escribió nada encima.").arg(_filePath);
 }
 
 bool fail(QString* _error, const QString& _why)
@@ -68,10 +82,11 @@ bool fail(QString* _error, const QString& _why)
 }
 
 /** _proyecto.md, o falso si no se pudo leer o vino vacío: de ahí no se deduce nada. */
-bool readCard(const QString& _filePath, QString* _card, QString* _error)
+bool readCard(const QString& _filePath, QString* _card, QString* _error,
+              std::optional<QByteArray>* _raw = nullptr)
 {
     QString error;
-    *_card = readFile(_filePath, &error);
+    *_card = readFile(_filePath, &error, _raw);
     if (error.isEmpty() && _card->trimmed().isEmpty()) {
         error = QObject::tr("%1 no está o está vacío: no se escribe nada encima.").arg(_filePath);
     }
@@ -94,12 +109,23 @@ QString shortened(QString _name)
 bool updateCard(const QString& _filePath, const std::function<QString(const QString&)>& _change,
                 QString* _error)
 {
-    QString current;
-    if (!readCard(_filePath, &current, _error)) {
-        return false;
+    // Si otro programa la cambia a la vez, se vuelve a leer y el cambio se hace sobre lo suyo.
+    for (int i = 0; i < kTries; ++i) {
+        QString current;
+        std::optional<QByteArray> raw;
+        if (!readCard(_filePath, &current, _error, &raw)) {
+            return false;
+        }
+        const QString changed = _change(current);
+        if (changed == current) {
+            return true;
+        }
+        const auto result = SafeWrite::replace(_filePath, changed.toUtf8(), raw, _error);
+        if (result != SafeWrite::Result::Changed) {
+            return result == SafeWrite::Result::Written;
+        }
     }
-    const QString changed = _change(current);
-    return changed == current || writeFileAtomically(_filePath, changed, _error);
+    return fail(_error, keepsChanging(_filePath));
 }
 
 QString fileSafe(QString _name)
@@ -571,12 +597,27 @@ QString ProjectFolder::documentPath(const QString& _file) const
     return QDir(m_path).filePath(_file);
 }
 
-QString ProjectFolder::readDocument(const QString& _file, QString* _error) const
+QString ProjectFolder::readDocument(const QString& _file, QString* _error,
+                                    std::optional<QByteArray>* _raw) const
 {
+    if (_raw) {
+        _raw->reset();
+    }
     if (isPdf(_file)) {
         return {}; // no tiene texto que editar (y sus bytes no son texto)
     }
-    return readFile(documentPath(_file), _error);
+    return readFile(documentPath(_file), _error, _raw);
+}
+
+SafeWrite::Result ProjectFolder::replaceDocument(const QString& _file, const QString& _text,
+                                                 const std::optional<QByteArray>& _seen,
+                                                 QString* _error) const
+{
+    if (isPdf(_file)) {
+        fail(_error, QObject::tr("Un PDF no se edita."));
+        return SafeWrite::Result::Failed;
+    }
+    return SafeWrite::replace(documentPath(_file), _text.toUtf8(), _seen, _error);
 }
 
 bool ProjectFolder::writeDocument(const QString& _file, const QString& _text,
@@ -1082,25 +1123,32 @@ bool ProjectFolder::setTitlePageAuthor(const QString& _author, const QString& _p
         if (document.kind != Manuscript::Kind::TitlePage) {
             continue;
         }
-        QString readError;
-        const QString text = readDocument(document.file, &readError);
-        if (!readError.isEmpty()) {
-            if (_error) {
-                *_error = readError;
+        for (int i = 0; i < kTries; ++i) {
+            QString readError;
+            std::optional<QByteArray> raw;
+            const QString text = readDocument(document.file, &readError, &raw);
+            if (!readError.isEmpty()) {
+                if (_error) {
+                    *_error = readError;
+                }
+                return false;
             }
-            return false;
+            const auto page = Manuscript::parse(Manuscript::Kind::TitlePage, text);
+            if (page.isEmpty()) {
+                return true; // vacía: se llena con la plantilla (y el autor) al abrirla
+            }
+            const auto changed = Manuscript::withAuthor(
+                page, _author, _replace ? Manuscript::authorOf(page) : _previous);
+            if (changed == page) {
+                return true;
+            }
+            const auto result = replaceDocument(document.file, Manuscript::write(Manuscript::Kind::TitlePage, changed),
+                                                raw, _error);
+            if (result != SafeWrite::Result::Changed) {
+                return result == SafeWrite::Result::Written;
+            }
         }
-        const auto page = Manuscript::parse(Manuscript::Kind::TitlePage, text);
-        if (page.isEmpty()) {
-            return true; // vacía: se llena con la plantilla (y el autor) al abrirla
-        }
-        const auto changed = Manuscript::withAuthor(
-            page, _author, _replace ? Manuscript::authorOf(page) : _previous);
-        if (changed == page) {
-            return true;
-        }
-        return writeDocument(document.file, Manuscript::write(Manuscript::Kind::TitlePage, changed),
-                             _error);
+        return fail(_error, keepsChanging(document.file));
     }
     return true;
 }
@@ -1322,22 +1370,28 @@ bool ProjectFolder::setTitlePageVersion(const QString& _version, QString* _error
         if (document.kind != Manuscript::Kind::TitlePage) {
             continue;
         }
-        QString readError;
-        const QString text = readDocument(document.file, &readError);
-        if (!readError.isEmpty()) {
-            if (_error) {
-                *_error = readError;
+        for (int i = 0; i < kTries; ++i) {
+            QString readError;
+            std::optional<QByteArray> raw;
+            const QString text = readDocument(document.file, &readError, &raw);
+            if (!readError.isEmpty()) {
+                if (_error) {
+                    *_error = readError;
+                }
+                return false;
             }
-            return false;
+            const auto page = Manuscript::parse(Manuscript::Kind::TitlePage, text);
+            if (page.isEmpty() || Manuscript::versionIn(page) == _version) {
+                return true; // vacía: se llena con la plantilla (y su versión) al abrirla
+            }
+            const auto changed = Manuscript::withVersion(page, _version);
+            const auto result = replaceDocument(document.file, Manuscript::write(Manuscript::Kind::TitlePage, changed),
+                                                raw, _error);
+            if (result != SafeWrite::Result::Changed) {
+                return result == SafeWrite::Result::Written;
+            }
         }
-        const auto page = Manuscript::parse(Manuscript::Kind::TitlePage, text);
-        if (page.isEmpty() || Manuscript::versionIn(page) == _version) {
-            return true; // vacía: se llena con la plantilla (y su versión) al abrirla
-        }
-        return writeDocument(document.file,
-                             Manuscript::write(Manuscript::Kind::TitlePage,
-                                               Manuscript::withVersion(page, _version)),
-                             _error);
+        return fail(_error, keepsChanging(document.file));
     }
     return true;
 }

@@ -9,7 +9,8 @@
  * texto: nunca se escribe encima de algo que no se ha visto, y lo que no se puede guardar en su
  * lugar se guarda en otro. La usan la hoja principal y la de comparar.
  *
- *  - Antes de escribir se vuelve a leer el archivo: si cambió fuera, no se pisa; lo de aquí va a
+ *  - Antes de escribir se vuelve a leer el archivo, y se escribe intercambiándolo (`safe_write`): si
+ *    cambió fuera, aunque sea en ese instante, no se pisa; lo de aquí va a
  *    «<documento> (conflicto <fecha>).md», una sola copia que se sigue poniendo al día.
  *  - Sin cambios no se escribe, aunque el archivo esté escrito con otro estilo.
  *  - Si no se puede escribir, el texto queda en la carpeta de rescate.

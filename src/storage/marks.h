@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -85,7 +87,8 @@ signals:
 
 private:
     explicit Marks(const QString& _projectPath);
-    bool read(QHash<QString, QVector<Mark>>* _files, QJsonObject* _rest, QString* _error) const;
+    bool read(QHash<QString, QVector<Mark>>* _files, QJsonObject* _rest, QString* _error,
+              std::optional<QByteArray>* _raw = nullptr) const;
     void touched(const QString& _file);
     void remember(const Change& _change);
 
